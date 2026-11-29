@@ -236,6 +236,23 @@ class TopUp(unittest.TestCase):
                               reseed_band=(100.0, 140.0), reseed_seeds=4)
         self.assertEqual(plan, {10.0: [(100.0, 9, 4), (120.0, 9, 4), (140.0, 9, 4)]})
 
+    def test_variance_targeted_reseed(self):
+        # one node 100x noisier than the rest: it alone carries the variance
+        K = _kernel([0.0, 10.0], lambda w, j: 1e-12 * (NODES[j] / 100.0) ** 1.5)
+        loud = NODES.index(120.0)
+        for p in K["H"]["points"]:
+            for o in p["Rsem"]:
+                for q in p["Rsem"][o]:
+                    p["Rsem"][o][q][loud] = 1.0 * p["R"][o][q][loud]
+        plan = sdk.topup_plan(K, events=self.EVENTS, reseed_depths=[10.0],
+                              reseed_seeds=4, reseed_var_frac=0.8)
+        self.assertEqual(plan, {10.0: [(120.0, 9, 4)]})
+        # frac 1.0 picks every node with nonzero response; band is ignored
+        allp = sdk.topup_plan(K, events=self.EVENTS, reseed_depths=[10.0],
+                              reseed_seeds=4, reseed_var_frac=1.0,
+                              reseed_band=(120.0, 120.0))
+        self.assertGreater(len(allp[10.0]), 1)
+
     def _base(self, d):
         out, dest = Path(d) / "k", Path(d) / "k.json"
         with contextlib.redirect_stdout(io.StringIO()):

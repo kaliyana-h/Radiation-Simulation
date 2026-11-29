@@ -603,6 +603,44 @@ def refine_intervals(point: dict, nodes: list, events: list, weights: dict,
     return sorted(flag)
 
 
+def variance_nodes(point: dict, nodes: list, events: list, weights: dict,
+                   frac: float, organs=("skin", "deep"), quant: str = "N") -> list:
+    """Measured node energies that together carry `frac` of the MC variance of the
+    log-log fold (per event x organ, quantity `quant`), unioned.
+
+    Each node's variance share is (d fold / d R_j * Rsem_j)^2, the same linear
+    propagation _ll_contrib / dosimetry._spe_fold_loglog use. Choosing re-seeds by
+    the kernel's own noise is internal, so no external dose enters: target-blind.
+    weights = {(event, 'full'): loglog_weights(event, nodes)}."""
+    pick = set()
+    for ev in events:
+        W = weights[(ev, "full")]
+        for o in organs:
+            R, S = point["R"][o][quant], point["Rsem"][o][quant]
+            c = [0.0] * len(R)
+            for j, pts in enumerate(W):
+                x, y = R[j], R[j + 1]
+                for t, w in pts:
+                    if x > 0 and y > 0:
+                        v = w * math.exp(math.log(x) + t * (math.log(y) - math.log(x)))
+                        c[j] += v * (1 - t) / x
+                        c[j + 1] += v * t / y
+                    else:
+                        c[j] += w * (1 - t)
+                        c[j + 1] += w * t
+            var = [(cj * sj) ** 2 for cj, sj in zip(c, S)]
+            tot = sum(var)
+            if tot <= 0:
+                continue
+            cum = 0.0
+            for j in sorted(range(len(var)), key=lambda j: -var[j]):
+                pick.add(nodes[j])
+                cum += var[j]
+                if cum >= frac * tot:
+                    break
+    return sorted(pick)
+
+
 def split_interval(a: float, b: float, split: int = TOPUP_SPLIT) -> list:
     """Interior log-spaced nodes of [a, b], 4 significant figures."""
     return [float(f"{a * (b / a) ** (k / split):.4g}") for k in range(1, split)]
@@ -615,13 +653,16 @@ def _point_seed_ranges(p: dict, n_nodes: int) -> list:
 
 def topup_plan(K: dict, events=None, min_share: float = TOPUP_MIN_SHARE,
                split: int = TOPUP_SPLIT, reseed_depths=(), reseed_band=(100.0, 500.0),
-               reseed_seeds: int = 0, seeds: int = SEEDS, depths=None) -> dict:
+               reseed_seeds: int = 0, seeds: int = SEEDS, depths=None,
+               reseed_var_frac: float = 0.0, reseed_events=None) -> dict:
     """{wall: [(energy_mev, first_seed, n_seeds), ...]} for the top-up batch.
 
     New nodes (inside flagged intervals) get seeds 1..seeds. Optional re-seeding of
     EXISTING nodes in reseed_band at reseed_depths gets reseed_seeds more seeds,
     numbered after the highest seed already in the kernel (no overlap, so they pool
-    as independent samples)."""
+    as independent samples). With reseed_var_frac > 0 the re-seeded nodes are instead
+    those carrying that fraction of the fold's MC variance for reseed_events
+    (variance_nodes; reseed_band is then ignored)."""
     from lunarsim import dosimetry
     nodes = K["meta"]["nodes_mev"]
     events = events or list(dosimetry._load_make_source().SPE_EVENTS)
@@ -652,8 +693,15 @@ def topup_plan(K: dict, events=None, min_share: float = TOPUP_MIN_SHARE,
         runs = [(e, 1, seeds) for e in sorted(set(new))]
         if reseed_seeds and w in [float(d) for d in reseed_depths]:
             ranges = _point_seed_ranges(p, len(nodes))
+            if reseed_var_frac > 0:
+                evs = list(reseed_events or events)
+                want = set(variance_nodes(
+                    own, on, evs, {(ev, "full"): loglog_weights(ev, on) for ev in evs},
+                    reseed_var_frac))
+            else:
+                want = {e for e in have if reseed_band[0] <= e <= reseed_band[1]}
             for j, e in enumerate(nodes):
-                if e in have and reseed_band[0] <= e <= reseed_band[1]:
+                if e in have and e in want:
                     first = max(r[1] for r in ranges[j]) + 1
                     runs.append((e, first, reseed_seeds))
         if runs:
@@ -870,6 +918,10 @@ def main(argv=None) -> int:
     pt.add_argument("--reseed-depths", type=float, nargs="+", default=())
     pt.add_argument("--reseed-band", type=float, nargs=2, default=(100.0, 500.0))
     pt.add_argument("--reseed-seeds", type=int, default=0)
+    pt.add_argument("--reseed-var-frac", type=float, default=0.0,
+                    help="re-seed the nodes carrying this fraction of the fold's MC "
+                         "variance (replaces --reseed-band)")
+    pt.add_argument("--reseed-events", nargs="+")
     pt.add_argument("--threads", type=int, default=1)
     pt.add_argument("--dry-run", action="store_true")
     pm = sub.add_parser("merge", help="fold a finished top-up batch into the kernel JSON")
@@ -881,7 +933,8 @@ def main(argv=None) -> int:
         K = json.loads(a.base.read_text())
         plan = topup_plan(K, min_share=a.min_share, split=a.split,
                           reseed_depths=a.reseed_depths, reseed_band=tuple(a.reseed_band),
-                          reseed_seeds=a.reseed_seeds, seeds=a.seeds, depths=a.depths)
+                          reseed_seeds=a.reseed_seeds, seeds=a.seeds, depths=a.depths,
+                          reseed_var_frac=a.reseed_var_frac, reseed_events=a.reseed_events)
         print_plan(plan, K)
         if a.dry_run:
             return 0
