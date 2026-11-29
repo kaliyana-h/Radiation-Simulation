@@ -34,18 +34,6 @@ from lunarsim.bridge import WORST_CASE_SPE, OCT1989_SPE, SOFT_SPE
 from lunarsim.spec import HabitatSpec, WallLayer
 
 
-def _band_ratio(r0: float, n: int = 40000) -> float:
-    """band-integral / >30 MeV integral of the King shape, as the fold normalises."""
-    lo, hi = 10.0, 3000.0
-    g = [lo * (hi / lo) ** (i / (n - 1)) for i in range(n)]
-    f = [dosimetry._spe_dNdE(e, r0, None) for e in g]
-    band = sum(0.5 * (f[i] + f[i + 1]) * (g[i + 1] - g[i]) for i in range(n - 1))
-    g2 = [30.0 * (hi / 30.0) ** (i / (n - 1)) for i in range(n)]
-    f2 = [dosimetry._spe_dNdE(e, r0, None) for e in g2]
-    a30 = sum(0.5 * (f2[i] + f2[i + 1]) * (g2[i + 1] - g2[i]) for i in range(n - 1))
-    return band / a30
-
-
 class _Result:
     """Minimal stand-in: assess_spe reads only result.spec (for the areal density)."""
     def __init__(self, spec):
@@ -62,17 +50,18 @@ class TestSpeEvent(unittest.TestCase):
         self.events = [SOFT_SPE, OCT1989_SPE, WORST_CASE_SPE]  # soft -> hard
 
     def test_oct1989_fluence_is_band_consistent(self):
-        # fluence_cm2 must equal the >30 MeV anchor x the King band ratio for R0=150.
-        r0 = ms.SPE_EVENTS["oct1989"][0]
-        expect = ms.spe_integral_fluence("oct1989") * _band_ratio(r0)
-        self.assertAlmostEqual(OCT1989_SPE.fluence_cm2 / expect, 1.0, places=2)
+        # fluence_cm2 (display only) = the shipped K2021 fluence over 10 MeV-20 GeV.
+        for sc in (OCT1989_SPE, WORST_CASE_SPE, SOFT_SPE):
+            expect = (ms.k2021_integral(sc.event, 10.0)
+                      - ms.k2021_integral(sc.event, 20000.0))
+            self.assertAlmostEqual(sc.fluence_cm2 / expect, 1.0, places=3, msg=sc.event)
 
     def test_oct1989_lies_between_the_brackets(self):
         self.assertGreater(OCT1989_SPE.fluence_cm2, 0.0)
         # total band fluence ordering: hardest event has the LEAST fluence
         self.assertLess(WORST_CASE_SPE.fluence_cm2, OCT1989_SPE.fluence_cm2)
         self.assertLess(OCT1989_SPE.fluence_cm2, SOFT_SPE.fluence_cm2)
-        # hardness ordering of the characteristic rigidity
+        # hardness ordering of the LEGACY King characteristic rigidity
         self.assertLess(ms.SPE_EVENTS["aug1972"][0], ms.SPE_EVENTS["oct1989"][0])
         self.assertLess(ms.SPE_EVENTS["oct1989"][0], ms.SPE_EVENTS["feb1956"][0])
 
@@ -127,6 +116,59 @@ class TestSpeEvent(unittest.TestCase):
         bfo = {s.event: dosimetry.assess_spe(self.result, s, skin=False).bfo_msv
                for s in self.events}
         self.assertEqual(max(bfo, key=bfo.get), WORST_CASE_SPE.event)
+
+
+class TestK2021Shipped(unittest.TestCase):
+    """K2021 is the shipped SPE spectrum (2026-11-29); King stays reachable as legacy."""
+
+    def test_dNdE_is_minus_derivative_of_integral(self):
+        for ev in ms.SPE_EVENT_GLES:
+            for e in (12.0, 30.0, 150.0, 430.0, 1500.0, 8000.0):
+                h = e * 1e-5
+                num = (ms.k2021_integral(ev, e - h) - ms.k2021_integral(ev, e + h)) / (2 * h)
+                self.assertAlmostEqual(ms.k2021_dNdE(ev, e) / num, 1.0, places=5,
+                                       msg=(ev, e))
+
+    def test_spectrum_defaults(self):
+        self.assertEqual(ms.SPE_SPECTRUM_DEFAULT, "k2021")
+        e, _w = ms.spe_spectrum("feb1956")
+        self.assertAlmostEqual(e[-1], 20000.0, places=6)
+        e, _w = ms.spe_spectrum("feb1956", spectrum="king")
+        self.assertAlmostEqual(e[-1], 3000.0, places=6)
+        self.assertAlmostEqual(ms.spe_integral_fluence("feb1956", "king"),
+                               ms.SPE_EVENTS["feb1956"][1])
+        self.assertAlmostEqual(ms.spe_integral_fluence("feb1956")
+                               / ms.k2021_integral("feb1956", 30.0), 1.0)
+
+    def test_hard_tail_ordering(self):
+        # Feb-1956 carries far less total fluence but far more above 430 MeV
+        f, a = "feb1956", "aug1972"
+        self.assertGreater(ms.k2021_integral(f, 430.0) / ms.k2021_integral(a, 430.0), 10)
+        self.assertGreater(ms.k2021_integral(a, 10.0) / ms.k2021_integral(f, 10.0), 10)
+
+    def test_bridge_passes_spectrum_to_make_source(self):
+        from unittest import mock
+        from lunarsim import bridge
+        tier = bridge.RunTier("t", 1, 1, 1)
+        for sc, want in ((WORST_CASE_SPE, "k2021"),
+                         (bridge.SPEScenario(name="k", event="feb1956", fluence_cm2=1.0,
+                                             spectrum="king"), "king")):
+            with mock.patch.object(bridge.subprocess, "run") as run:
+                bridge.generate_source(Path("/tmp"), tier, spe=sc)
+            cmd = run.call_args[0][0]
+            self.assertEqual(cmd[cmd.index("--spe-spectrum") + 1], want)
+
+    def test_fold_reports_spectrum_and_king_is_reachable(self):
+        class Spec:
+            def areal_density_gcm2(self):
+                return 147.5
+        from lunarsim.bridge import SPEScenario
+        k = dosimetry.fold_spe(SPEScenario(name="t", event="feb1956", fluence_cm2=1.0), Spec())
+        o = dosimetry.fold_spe(SPEScenario(name="t", event="feb1956", fluence_cm2=1.0,
+                                           spectrum="king"), Spec())
+        self.assertEqual((k["spectrum"], o["spectrum"]), ("k2021", "king"))
+        # the hard K2021 tail raises the deep (BFO) dose behind thick walls
+        self.assertGreater(k["shells"]["deep"]["N"][0], 1.4 * o["shells"]["deep"]["N"][0])
 
 
 if __name__ == "__main__":

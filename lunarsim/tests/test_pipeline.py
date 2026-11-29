@@ -1090,17 +1090,18 @@ class TestSpeKernelFold(unittest.TestCase):
         self.assertTrue(a.calibrated)
         self.assertFalse(a.material_indicative)   # 94% Al-equivalent column
         self.assertEqual(a.sky_fraction, 0.5)
-        # feb1956 behind 147.5 g/cm^2, depth kernel, sky 0.5: half the sky-1 values
-        # in paper/spe_depth_kernel_report.txt (BFO N 21.64, skin N 44.93 mSv)
-        self.assertAlmostEqual(a.event_msv, 21.64 / 2, delta=0.3)   # headline = BFO
-        self.assertAlmostEqual(a.skin_msv, 44.93 / 2, delta=0.5)
+        self.assertEqual(a.spectrum, "k2021")
+        # feb1956 behind 147.5 g/cm^2, depth kernel, sky 0.5, shipped K2021 spectrum
+        # (2026-11-29; legacy King gave BFO N 10.82, skin N 22.47 mSv)
+        self.assertAlmostEqual(a.event_msv, 17.35, delta=0.3)   # headline = BFO
+        self.assertAlmostEqual(a.skin_msv, 33.90, delta=0.5)
         self.assertGreater(a.skin_msv, a.event_msv)           # skin > BFO (depth)
         self.assertLess(a.fraction_of("nasa_30day"), 0.1)     # far under the limit
 
     def test_hard_event_dominates_behind_shield(self):
         # the shielding-dependent fork: the HARD event (feb1956) doses the crew more
         # behind thick regolith than the SOFT high-fluence one (aug1972), despite
-        # aug1972's ~9x larger total fluence -- soft protons are stopped.
+        # aug1972's ~13x larger total fluence (K2021) -- soft protons are stopped.
         from lunarsim import dosimetry
         from lunarsim.bridge import WORST_CASE_SPE, SOFT_SPE
         r = _FakeRun(self._cal_dome())

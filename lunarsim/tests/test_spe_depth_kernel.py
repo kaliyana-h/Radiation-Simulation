@@ -186,7 +186,7 @@ class Fold(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rows = sdk.report(p, events=["aug1972"], walls=[0.0, 147.5])
-            self.assertIn("vs shipped one-wall kernel", buf.getvalue())
+            self.assertIn("vs legacy one-wall kernel", buf.getvalue())
             self.assertIn("decomposition", buf.getvalue())
             self.assertIn("CHECK (log-log fold)", buf.getvalue())
             self.assertEqual([r["wall"] for r in rows["aug1972"]], [0.0, 147.5])

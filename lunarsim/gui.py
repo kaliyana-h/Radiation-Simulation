@@ -1109,7 +1109,9 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None):
                 "not a per-year rate.")
         rows = [
             _kv("Event", spe.name),
-            _kv("Fluence", f"{spe.fluence_cm2:.1e} p/cm² (free space)"),
+            _kv("Fluence", f"{spe.fluence_cm2:.1e} p/cm² (free space, 10 MeV–20 GeV)"),
+            _kv("Spectrum", "Koldobskiy et al. 2021 GLE fit" if spe.spectrum == "k2021"
+                else "legacy King exp-in-rigidity"),
             _kv("Sky", sky),
             _kv("🔒 Limit", f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv (30-day BFO)"),
         ]
@@ -2295,6 +2297,7 @@ def _spe_analysis_body(a, job):
         _kv("Event proton fluence (>30 MeV, free space)",
             f"{a.event_fluence_cm2:.1e} /cm²"),
         _kv("Fluence folded (10 MeV–20 GeV × sky)", f"{a.sim_fluence_cm2:.1e} /cm²"),
+        _kv("Event spectrum", a.spectrum_label or a.spectrum),
         _kv("Event arrival", a.sky_label),
         _kv("Kernel depth", f"{a.kernel_wall_gcm2:.1f} g/cm²"
             if a.kernel_wall_gcm2 is not None else "n/a"),
@@ -2314,10 +2317,11 @@ def _spe_analysis_body(a, job):
                  "Limits of this estimate: the kernel is an aluminium shell in vacuum "
                  "(no regolith floor albedo), so other materials are scaled as "
                  "aluminium-equivalent; walls thicker than 200 g/cm² get no verdict; "
-                 "event spectra are single-exponential in rigidity and lack the hard "
-                 "tail of modern Band fits (Koldobskiy et al. 2021), so the Feb-1956 "
-                 "deep dose may be understated; the ± is the kernel's Monte-Carlo "
-                 "error only.",
+                 "event spectra are the Koldobskiy et al. 2021 neutron-monitor + "
+                 "spacecraft Band fits to each event's GLEs, quoted to 13–27%, and "
+                 "extrapolated below 15 MeV (which matters for skin behind thin walls, "
+                 "not for BFO behind thick ones); the ± is the kernel's Monte-Carlo "
+                 "error only, not the spectrum uncertainty.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2428,6 +2432,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               else "## Scenario — solar particle event (acute)",
               f"- Event: {spe.scenario_name}",
               f"- Event proton fluence (>30 MeV, free space): {spe.event_fluence_cm2:.1e} /cm²",
+              f"- Event spectrum: {spe.spectrum_label or spe.spectrum}",
               f"- Event arrival: {spe.sky_label}",
               f"- Fluence folded (10 MeV–20 GeV × sky): {spe.sim_fluence_cm2:.1e} /cm²",
               f"- **BFO event dose-equivalent: {spe.event_msv:.0f} mSv**",

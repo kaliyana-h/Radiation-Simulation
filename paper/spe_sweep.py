@@ -10,18 +10,24 @@ the SPE event (SPE Design Event selector: Feb-1956 / Oct-1989 / Aug-1972, defaul
 Feb-1956).  This script validates that the exposed knob reproduces the textbook SPE
 result: which event is worst DEPENDS ON THE SHIELDING REGIME.
 
-  * Aug-1972 class (soft, R0=100 MV, ~5e9 p/cm^2 >30 MeV): an enormous low-energy
-    fluence -- worst for SKIN and thin shielding / unshielded EVA, but its soft
-    protons are almost entirely stopped by thick regolith.
-  * Feb-1956 / GLE 5 (hard, R0=220 MV, ~1e9 p/cm^2): ~9x LESS total fluence but a
-    hard tail that punches through the wall -- the worst case INSIDE a thick habitat.
-  * Oct-1989 GLE series (R0=150 MV): hard-intermediate, between the two.
+  * Aug-1972 (GLE 24+25, soft): an enormous low-energy fluence (~4e10 p/cm^2 over
+    10 MeV-20 GeV, ~6e9 above 30 MeV) -- worst for SKIN and thin shielding / unshielded
+    EVA, but its soft protons are almost entirely stopped by thick regolith.
+  * Feb-1956 / GLE 5 (hard, ~1.1e9 p/cm^2 above 30 MeV): ~13x LESS total fluence but
+    ~18x MORE above 430 MeV -- the hard tail punches through the wall, so it is the
+    worst case INSIDE a thick habitat.
+  * Oct-1989 (GLE 43+44+45): hard-intermediate, between the two.
+
+Spectra are the SHIPPED Koldobskiy et al. 2021 (JGR Space Phys. 126, e2021JA029919)
+modified-Band integral-rigidity fits to each event's GLEs (make_source.k2021_*), the
+same spectra the GUI fold and the TOPAS SPE source use (the King-1974 R0 forms are
+legacy, make_source.SPE_EVENTS).
 
 Two modes:
 
-  * FIELD-ONLY (default, laptop, NO TOPAS): for each event, integrate its King-1974
-    proton spectrum (normalised exactly as the kernel fold does -- shape scaled so the
-    integral above 30 MeV equals the measured phi(>30 MeV) anchor) into a LET*Q
+  * FIELD-ONLY (default, laptop, NO TOPAS): for each event, integrate its absolute K2021
+    proton spectrum (make_source.k2021_dNdE, 10 MeV-20 GeV, the same normalisation the
+    kernel fold uses) into a LET*Q
     dose-equivalent PROXY (Bethe proton LET in water, ICRP-60 Q(L)) in two regimes:
     SURFACE (full band, ~skin / thin shield) and DEEP (only protons above the thick-
     regolith penetration cutoff ~420 MeV, ~crew behind 147 g/cm^2).  Reports the
@@ -113,21 +119,13 @@ def _let_scale() -> float:
 _SCALE = _let_scale()
 
 
-def _event_spectrum(event: str, r0: float, n: int = 6000):
-    """Absolute King-1974 proton spectrum dN/dE [/cm^2/MeV] on a log-E grid over the
-    sampled 10-3000 MeV band, normalised EXACTLY as dosimetry._spe_bin_fluence does:
-    the shape is scaled so its integral above 30 MeV equals the event's measured
-    phi(>30 MeV) anchor (make_source.spe_integral_fluence)."""
-    lo, hi = 10.0, 3000.0
+def _event_spectrum(event: str, n: int = 6000):
+    """Absolute K2021 proton spectrum dN/dE [/cm^2/MeV] on a log-E grid over the
+    10 MeV-20 GeV band (make_source.k2021_dNdE, analytic derivative of the Band fit;
+    extrapolated below the fit's 15 MeV validity floor)."""
+    lo, hi = 10.0, 20000.0
     grid = [lo * (hi / lo) ** (k / (n - 1)) for k in range(n)]
-    shape = [dosimetry._spe_dNdE(e, r0, None) for e in grid]
-    # normalise the shape to the >30 MeV anchor
-    g30 = [e for e in grid if e >= 30.0]
-    s30 = [dosimetry._spe_dNdE(e, r0, None) for e in g30]
-    tot30 = sum(0.5 * (s30[i] + s30[i + 1]) * (g30[i + 1] - g30[i])
-                for i in range(len(g30) - 1))
-    scale = ms.spe_integral_fluence(event) / tot30
-    return grid, [s * scale for s in shape]
+    return grid, [ms.k2021_dNdE(event, e) for e in grid]
 
 
 def _doseeq_proxy(grid, dNdE, e_cut: float) -> float:
@@ -163,7 +161,7 @@ def _penetrating_fluence(grid, dNdE, e_cut: float) -> float:
 
 def field_only() -> int:
     print("\nSPE DESIGN-EVENT FIELD SWEEP  (field-only; no transport)")
-    print("King-1974 proton spectra, normalised to each event's measured phi(>30 MeV),")
+    print("Koldobskiy 2021 GLE Band-fit proton spectra (absolute, 10 MeV-20 GeV),")
     print("weighted by Bethe proton LET and ICRP-60 Q(L) in two shielding regimes.")
     print(f"  SURFACE regime: full band (E >= {_SURFACE_CUTOFF_MEV:g} MeV)  "
           f"~ skin / thin shield / unshielded EVA")
@@ -175,8 +173,7 @@ def field_only() -> int:
     print("-" * 86)
     data = {}
     for ev in _EVENTS:
-        r0 = ms.SPE_EVENTS[ev][0]
-        grid, dNdE = _event_spectrum(ev, r0)
+        grid, dNdE = _event_spectrum(ev)
         band = _penetrating_fluence(grid, dNdE, _SURFACE_CUTOFF_MEV)
         surf = _doseeq_proxy(grid, dNdE, _SURFACE_CUTOFF_MEV)
         pen = _penetrating_fluence(grid, dNdE, _DEEP_CUTOFF_MEV)

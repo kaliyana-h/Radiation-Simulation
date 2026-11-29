@@ -605,78 +605,176 @@ def _proton_rigidity_MV(E_MeV):
 
 # Worst-case ("solar maximum") design SPE proton events.  A solar particle
 # event peaks at SOLAR MAXIMUM (active Sun -> flares/CMEs) -- the opposite phase
-# to the GCR background (worst at solar minimum).  Real SPE spectra are NOT
-# exponential in ENERGY; the standard parameterisation (King 1974) is an
-# exponential in magnetic RIGIDITY R:  dN/dR ~ exp(-R/R0), characterised by a
-# single "spectral hardness" rigidity R0 (MV).  Converting to the energy grid
-# TOPAS wants (dN/dE = dN/dR * dR/dE, dR/dE = (E+mp)/R):
-#       dN/dE  ~  exp(-R/R0) * (E + mp) / R .
+# to the GCR background (worst at solar minimum).
 #
-# Each event below is (R0_MV, phi_gt30_cm2, note) where phi_gt30 is the measured
-# INTEGRAL proton fluence above 30 MeV (the standard shielding-design anchor).
-# These are DESIGN-REFERENCE approximations of the canonical events -- soft,
-# very-high-fluence (Aug 1972) through hard (Feb 1956) -- and should be checked
-# against the primary fits (King 1974; Tylka & Dietrich 2009; Xapsos ESP model)
-# before any DERIVED dose is quoted.  A single exponential-in-rigidity slightly
-# UNDER-predicts the highest-energy tail of real events (which harden into a
-# double power law / Band function); the hard events below bracket that.
+# SHIPPED SPECTRA (since 2026-11-29): Koldobskiy, Raukunen, Vainio, Kovaltsov &
+# Usoskin (2021), A&A 647, A132 (arXiv:2101.10234), "K2021".  They reconstruct the
+# event-integrated OMNIDIRECTIONAL free-space proton fluence of each GLE from
+# neutron monitors + spacecraft, as a modified Band function of rigidity R [GV]
+# (their Eqs 1-3, Table 2):
+#     F(>R) = J1 R^-g1 exp(-R/R1)                  R <  Rb
+#     F(>R) = J2 R^-g2 exp(-R/R2)                  R >= Rb
+#     g0 = g2 - g1,  R0 = R1 R2/(R2 - R1),  Rb = g0 R0,  J1 = J2 Rb^-g0 exp(g0)
+# R2 = "+inf" (Table 2: >100 GV) = no exponential above the break.  A design event
+# is a whole episode, so its GLEs are summed (SPE_EVENT_GLES).  The fit is valid
+# for R > 168 MV (T > 15 MeV); below that the Band form is extrapolated.
+#
+# Why K2021 replaced King.  The earlier single exponential in rigidity (King 1974,
+# dN/dR ~ exp(-R/R0)) has no hard tail: for Feb-1956 it had 5.6x too little fluence
+# above 1 GeV, so the deep (BFO) dose behind 147.5 g/cm2 was understated 1.75x
+# (paper/spe_k2021_compare.py).  It also overstated the soft Aug-1972 dose behind
+# walls by 1.25-1.6x.  The King form is kept as a LEGACY option (spectrum="king",
+# or any explicit r0_MV / e0_MeV) for reproducing earlier runs.
 #
 # Which event is "worst" depends on shielding, and this is a genuine physics
 # fork worth stating: behind THIN shielding / for SKIN + acute risk the soft,
 # huge-fluence Aug 1972 dominates; behind THICK regolith (the tool's validated
 # 147 g/cm2 case) the soft protons are stopped and a HARD event (Feb 1956)
-# drives the residual deep-organ/BFO dose.  Default = aug1972 (the canonical
-# crewed-mission worst case; the event that motivated SPE storm-shelter design).
+# drives the residual deep-organ/BFO dose.  The ordering is the same under
+# K2021 and King.
+#
+# SPE_EVENTS: (R0_MV, phi_gt30_cm2, note).  R0 and phi_gt30 are the LEGACY King
+# parameters (design-reference approximations of each event; the King shape is
+# normalised to phi_gt30 above 30 MeV).  The shipped K2021 fluence above 30 MeV is
+# spe_integral_fluence(event).
 SPE_EVENTS = {
     "aug1972": (100.0, 5.0e9,
-                "Aug 1972 -- soft, extreme fluence; canonical crewed-mission worst case (King 1974)"),
+                "Aug 1972 (GLE 24+25) -- soft, extreme fluence; worst for skin / thin shielding"),
     "oct1989": (150.0, 1.5e9,
-                "Oct 1989 GLE series -- harder spectrum, large fluence"),
+                "Oct 1989 (GLE 43+44+45) -- harder spectrum, large fluence"),
     "feb1956": (220.0, 1.0e9,
                 "Feb 1956 (GLE 5) -- hardest modern event; worst behind thick shielding"),
 }
 
+SPE_SPECTRUM_MODELS = ("k2021", "king")
+SPE_SPECTRUM_DEFAULT = "k2021"
 
-def spe_spectrum(event="aug1972", emin=10.0, emax=3.0e3, n=SPECTRUM_POINTS,
-                 r0_MV=None, e0_MeV=None):
+# K2021 Table 2: GLE -> (gamma1, R1 [GV], J2 [/cm2], gamma2, R2 [GV], Rb [GV], Delta %).
+# Rb is the paper's printed break (recomputed from the others; unit-tested to 1%);
+# Delta is the fit's quoted accuracy.
+K2021_GLE = {
+    5:  (1.59, 0.770, 1.63e8, 4.84, 8.614, 2.748, 21.0),
+    24: (2.02, 0.152, 4.35e6, 11.96, math.inf, 1.511, 26.7),
+    25: (1.53, 0.039, 2.60e5, 5.07, math.inf, 0.138, 21.5),
+    43: (-1.21, 0.109, 6.59e6, 4.44, 2.960, 0.639, 13.5),
+    44: (0.35, 0.122, 1.84e6, 6.07, 5.807, 0.713, 15.6),
+    45: (-1.77, 0.077, 1.19e7, 2.95, 1.131, 0.390, 13.0),
+}
+SPE_EVENT_GLES = {"feb1956": (5,), "aug1972": (24, 25), "oct1989": (43, 44, 45)}
+K2021_FIT_MIN_MEV = 15.0          # R > 168 MV
+
+
+def k2021_band_params(g1, r1, j2, g2, r2):
+    """(g0, R0, Rb, J1) of the K2021 modified Band function (their Eqs 2-3)."""
+    g0 = g2 - g1
+    r0 = r1 if r2 == math.inf else r1 * r2 / (r2 - r1)
+    rb = g0 * r0
+    j1 = j2 * rb ** (-g0) * math.exp(g0)
+    return g0, r0, rb, j1
+
+
+def k2021_gle_integral(r_gv, gle):
+    """K2021 integral omnidirectional fluence F(>R) [/cm2] of one GLE, R in GV."""
+    g1, r1, j2, g2, r2, _rb, _d = K2021_GLE[gle]
+    _g0, _r0, rb, j1 = k2021_band_params(g1, r1, j2, g2, r2)
+    if r_gv < rb:
+        return j1 * r_gv ** (-g1) * math.exp(-r_gv / r1)
+    tail = 0.0 if r2 == math.inf else r_gv / r2
+    return j2 * r_gv ** (-g2) * math.exp(-tail)
+
+
+def k2021_integral(event, E_MeV):
+    """Design-event (summed GLEs) proton fluence above kinetic energy E [/cm2]."""
+    if event not in SPE_EVENT_GLES:
+        raise ValueError("unknown SPE event %r; choose from %s"
+                         % (event, sorted(SPE_EVENT_GLES)))
+    r = _proton_rigidity_MV(E_MeV) / 1000.0
+    return sum(k2021_gle_integral(r, g) for g in SPE_EVENT_GLES[event])
+
+
+def k2021_dNdE(event, E_MeV):
+    """Design-event differential fluence dN/dE [/cm2/MeV] = -dF/dR * dR/dE.
+    Per Band segment d ln F / dR = -gamma/R - 1/Rx; dR[GV]/dE = (E+mp)/(1000 R[MV])."""
+    r_mv = _proton_rigidity_MV(E_MeV)
+    r = r_mv / 1000.0
+    out = 0.0
+    for gle in SPE_EVENT_GLES[event]:
+        g1, r1, j2, g2, r2, _rb, _d = K2021_GLE[gle]
+        rb = k2021_band_params(g1, r1, j2, g2, r2)[2]
+        F = k2021_gle_integral(r, gle)
+        if r < rb:
+            dlog = g1 / r + 1.0 / r1
+        else:
+            dlog = g2 / r + (0.0 if r2 == math.inf else 1.0 / r2)
+        out += F * dlog
+    return out * (E_MeV + E0_PROTON) / (1000.0 * r_mv)
+
+
+def k2021_fit_accuracy(event):
+    """Largest quoted K2021 fit accuracy Delta [%] among the event's GLEs."""
+    return max(K2021_GLE[g][6] for g in SPE_EVENT_GLES[event])
+
+
+def spe_spectrum_label(event, spectrum=SPE_SPECTRUM_DEFAULT, r0_MV=None, e0_MeV=None):
+    """Short human label of the spectrum a scenario uses."""
+    if e0_MeV is not None:
+        return f"legacy exp-in-energy, E0 {e0_MeV:g} MeV"
+    if spectrum == "king" or r0_MV is not None:
+        r0 = r0_MV if r0_MV is not None else SPE_EVENTS[event][0]
+        return f"legacy King exp-in-rigidity, R0 {r0:.0f} MV"
+    gles = "+".join(str(g) for g in SPE_EVENT_GLES[event])
+    return f"Koldobskiy et al. 2021 Band fit (GLE {gles})"
+
+
+SPE_EMAX_MEV = {"k2021": 2.0e4, "king": 3.0e3}   # source band top per model
+
+
+def spe_spectrum(event="aug1972", emin=10.0, emax=None, n=SPECTRUM_POINTS,
+                 r0_MV=None, e0_MeV=None, spectrum=SPE_SPECTRUM_DEFAULT):
     """Worst-case (solar-maximum) SPE proton spectrum on a log energy grid.
 
-    Default model: exponential in magnetic rigidity (King 1974 form) for a named
-    design event in SPE_EVENTS -- dN/dE ~ exp(-R/R0)*(E+mp)/R.  Pass `r0_MV` to
-    override the event's characteristic rigidity directly.  Pass `e0_MeV` to fall
-    back to the LEGACY exponential-in-ENERGY placeholder (kept for reproducibility
-    of earlier runs -- it is NOT physically faithful; prefer the rigidity model).
+    Default model: the event's Koldobskiy et al. 2021 modified Band fit (k2021_dNdE).
+    spectrum="king" (or an explicit `r0_MV`) gives the LEGACY King exp-in-rigidity
+    form dN/dE ~ exp(-R/R0)*(E+mp)/R; `e0_MeV` the older exp-in-ENERGY placeholder.
 
     Returns (energies_MeV, weights) with weights = relative dN/dE peak-scaled to
     1.0 (the SHAPE only, as TOPAS renormalises).  The event's absolute integral
-    fluence (for turning scored dose into an event dose) is in SPE_EVENTS /
-    spe_integral_fluence(); it is deliberately NOT folded into these weights."""
-    energies, weights = [], []
+    fluence is spe_integral_fluence(); it is deliberately NOT folded into these
+    weights.  The band runs emin..emax; emax defaults to 20 GeV for K2021 (the
+    Feb-1956 hard tail carries ~7e6 /cm2 above 1 GeV; 20 GeV is the top of the
+    SPE depth kernel) and to the historical 3 GeV for the legacy forms."""
+    if spectrum not in SPE_SPECTRUM_MODELS:
+        raise ValueError("unknown SPE spectrum %r; choose from %s"
+                         % (spectrum, SPE_SPECTRUM_MODELS))
+    legacy = spectrum == "king" or r0_MV is not None or e0_MeV is not None
+    if emax is None:
+        emax = SPE_EMAX_MEV["king" if legacy else "k2021"]
+    if event not in SPE_EVENTS and r0_MV is None and e0_MeV is None:
+        raise ValueError("unknown SPE event %r; choose from %s"
+                         % (event, sorted(SPE_EVENTS)))
+    energies = [emin * (emax / emin) ** (k / (n - 1)) for k in range(n)]
     if e0_MeV is not None:                        # legacy exponential-in-energy
-        for k in range(n):
-            E = emin * (emax / emin) ** (k / (n - 1))
-            energies.append(E)
-            weights.append(math.exp(-E / e0_MeV))
-    else:
-        if r0_MV is None:
-            if event not in SPE_EVENTS:
-                raise ValueError("unknown SPE event %r; choose from %s"
-                                 % (event, sorted(SPE_EVENTS)))
-            r0_MV = SPE_EVENTS[event][0]
-        for k in range(n):
-            E = emin * (emax / emin) ** (k / (n - 1))
+        weights = [math.exp(-E / e0_MeV) for E in energies]
+    elif spectrum == "king" or r0_MV is not None:   # legacy King
+        r0 = r0_MV if r0_MV is not None else SPE_EVENTS[event][0]
+        weights = []
+        for E in energies:
             R = _proton_rigidity_MV(E)
-            energies.append(E)
-            weights.append(math.exp(-R / r0_MV) * (E + E0_PROTON) / R)
+            weights.append(math.exp(-R / r0) * (E + E0_PROTON) / R)
+    else:
+        weights = [k2021_dNdE(event, E) for E in energies]
     wmax = max(weights)
     return energies, [w / wmax for w in weights]
 
 
-def spe_integral_fluence(event="aug1972"):
-    """Measured integral proton fluence above 30 MeV (cm^-2) for a design event.
-    This is the absolute normalisation the dose pipeline needs; the spectrum
-    SHAPE from spe_spectrum() is peak-scaled and carries no absolute fluence."""
-    return SPE_EVENTS[event][1]
+def spe_integral_fluence(event="aug1972", spectrum=SPE_SPECTRUM_DEFAULT):
+    """Integral free-space proton fluence above 30 MeV (cm^-2) for a design event:
+    the K2021 value by default, the legacy King anchor for spectrum="king".  The
+    spectrum SHAPE from spe_spectrum() is peak-scaled and carries no absolute
+    fluence."""
+    if spectrum == "king":
+        return SPE_EVENTS[event][1]
+    return k2021_integral(event, 30.0)
 
 
 # --------------------------------------------------------------------------
@@ -860,14 +958,14 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
 
 def spe_block(zenith, azimuth_deg, cone_deg, histories, event="aug1972",
               particle="proton", beam_radius=1400.0, beam_spot=900.0,
-              r0_MV=None, e0_MeV=None):
-    energies, weights = spe_spectrum(event, r0_MV=r0_MV, e0_MeV=e0_MeV)
-    if e0_MeV is not None:
-        model = f"legacy exp-in-energy  E0={e0_MeV} MeV"
-    else:
-        r0 = r0_MV if r0_MV is not None else SPE_EVENTS[event][0]
-        model = (f"exp-in-rigidity  event={event}  R0={r0:.0f} MV  "
-                 f"phi(>30MeV)={spe_integral_fluence(event):.2g} /cm2")
+              r0_MV=None, e0_MeV=None, spectrum=SPE_SPECTRUM_DEFAULT):
+    energies, weights = spe_spectrum(event, r0_MV=r0_MV, e0_MeV=e0_MeV,
+                                     spectrum=spectrum)
+    model = f"event={event}  " + spe_spectrum_label(event, spectrum, r0_MV, e0_MeV)
+    if e0_MeV is None:
+        legacy = spectrum == "king" or r0_MV is not None
+        model += (f"  phi(>30MeV)="
+                  f"{spe_integral_fluence(event, 'king' if legacy else 'k2021'):.3g} /cm2")
     lines = [
         "# ==========================================================",
         "# SPE primary source -- directional cone from the Sun (SOLAR MAX)",
@@ -969,7 +1067,10 @@ def main():
     p.add_argument("--spe-event", choices=sorted(SPE_EVENTS), default="aug1972",
                    help="worst-case (solar-max) design event; default aug1972 (canonical crewed worst case)")
     p.add_argument("--spe-r0", type=float, default=None,
-                   help="override event characteristic rigidity R0 (MV); higher = harder")
+                   help="LEGACY King override: characteristic rigidity R0 (MV); implies --spe-spectrum king")
+    p.add_argument("--spe-spectrum", choices=SPE_SPECTRUM_MODELS, default=SPE_SPECTRUM_DEFAULT,
+                   help="SPE spectrum model: k2021 (Koldobskiy et al. 2021 GLE Band fit, default) "
+                        "or king (legacy exp-in-rigidity)")
     p.add_argument("--spe-e0", type=float, default=None,
                    help="LEGACY exp-in-ENERGY e-fold (MeV); not physical, overrides the rigidity model")
     p.add_argument("--beam-radius", type=float, default=1400.0, help="sky-dome source distance (cm)")
@@ -1004,7 +1105,8 @@ def main():
         body = spe_block(args.spe_zenith, args.spe_azimuth, args.spe_cone,
                          args.histories, args.spe_event, args.particle,
                          args.beam_radius, args.beam_spot,
-                         r0_MV=args.spe_r0, e0_MeV=args.spe_e0)
+                         r0_MV=args.spe_r0, e0_MeV=args.spe_e0,
+                         spectrum=args.spe_spectrum)
         default_out = "spe_source.txt"
 
     text = (standalone_header() + body + "\n") if args.standalone else (body + "\n")

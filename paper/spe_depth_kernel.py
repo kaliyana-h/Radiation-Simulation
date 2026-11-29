@@ -24,7 +24,8 @@ SPE protons:
 
 NORMALISATION. No CAL. R is per unit free-field scalar fluence, the same convention
 as the GCR thin-wall kernel. The event fluence it is folded against is the event's
->30 MeV anchor (make_source.SPE_EVENTS) times SKY_FRACTION:
+Koldobskiy et al. 2021 spectrum (make_source.k2021_*; King-1974 before 2026-11-29)
+times SKY_FRACTION:
   1.0 (default) = the shipped convention: the event arrives as a beam/cone from a
                   Sun above the horizon, so the whole anchor reaches the habitat;
   0.5           = isotropic free-space event with the Moon blocking 2 pi
@@ -35,7 +36,7 @@ KNOWN LIMITS (also stamped into the JSON meta):
   * spherical shell, vacuum world: no lunar floor, so no ground albedo neutrons
     (same as the GCR kernel);
   * Al stands in for every wall material (per-element GCR convention);
-  * King-1974 exp-in-rigidity spectra are used below 30 MeV (10-30 MeV bin),
+  * the K2021 fits are valid above 15 MeV and extrapolated below (10-15 MeV),
     which matters only for the skin behind walls under ~1 g/cm2.
 
 TARGET-BLIND: no external dose enters. The acceptance reads are internal:
@@ -304,11 +305,16 @@ def bin_edges(nodes: list) -> list:
             + [nodes[-1]])
 
 
-def bin_fluence(event: str, nodes: list) -> list:
-    """Event proton fluence [/cm^2] per node bin (King-1974, >30 MeV anchor)."""
+def _k2021_bins(event: str, edges: list) -> list:
+    """Exact Koldobskiy et al. 2021 fluence [/cm^2] between consecutive edges."""
     from lunarsim import dosimetry
-    r0 = dosimetry._load_make_source().SPE_EVENTS[event][0]
-    return dosimetry._spe_bin_fluence(event, r0, None, bin_edges(nodes))
+    F = [dosimetry._load_make_source().k2021_integral(event, e) for e in edges]
+    return [a - b for a, b in zip(F[:-1], F[1:])]
+
+
+def bin_fluence(event: str, nodes: list) -> list:
+    """Event proton fluence [/cm^2] per node bin (shipped K2021 spectrum)."""
+    return _k2021_bins(event, bin_edges(nodes))
 
 
 def interp_point(K: dict, wall: float) -> dict:
@@ -354,29 +360,22 @@ def fold(point: dict, pb: list, sky: float = SKY_FRACTION) -> dict:
 
 
 def _spectrum(event: str):
-    """(dN/dE callable, scale) with the same >30 MeV normalisation as dosimetry."""
+    """(dN/dE callable [/cm^2/MeV], scale=1) of the shipped K2021 spectrum."""
     from lunarsim import dosimetry
     ms = dosimetry._load_make_source()
-    r0 = ms.SPE_EVENTS[event][0]
-    lo, hi, n = 30.0, 25000.0, 40000
-    g = [lo * (hi / lo) ** (i / (n - 1)) for i in range(n)]
-    f = [dosimetry._spe_dNdE(e, r0, None) for e in g]
-    tot = sum(0.5 * (f[i] + f[i + 1]) * (g[i + 1] - g[i]) for i in range(n - 1))
-    return (lambda e: dosimetry._spe_dNdE(e, r0, None)), ms.spe_integral_fluence(event) / tot
+    return (lambda e: ms.k2021_dNdE(event, e)), 1.0
 
 
 def loglog_weights(event: str, nodes: list, m: int = 48) -> list:
     """Per node-interval quadrature [(t_k, w_k)]: fluence weights w_k [/cm^2] at
-    fractional log-E positions t_k between nodes j and j+1."""
-    dnde, scale = _spectrum(event)
+    fractional log-E positions t_k between nodes j and j+1 (exact K2021 sub-bin
+    fluence, identical to dosimetry._spe_loglog_weights(model="k2021"))."""
     out = []
     for a, b in zip(nodes[:-1], nodes[1:]):
         g = [a * (b / a) ** (k / m) for k in range(m + 1)]
-        pts = []
-        for k in range(m):
-            e = math.sqrt(g[k] * g[k + 1])
-            pts.append((math.log(e / a) / math.log(b / a), scale * dnde(e) * (g[k + 1] - g[k])))
-        out.append(pts)
+        w = _k2021_bins(event, g)
+        out.append([(math.log(math.sqrt(g[k] * g[k + 1]) / a) / math.log(b / a), w[k])
+                    for k in range(m)])
     return out
 
 
@@ -433,10 +432,8 @@ def old_kernel_fold(event: str) -> dict:
 
 def below_cut_share(point: dict, event: str, nodes: list, cut_mev: float) -> dict:
     """{organ: {q: (dose_above_cut, share_below_cut)}} with bin fluence clipped at cut."""
-    from lunarsim import dosimetry
-    r0 = dosimetry._load_make_source().SPE_EVENTS[event][0]
     edges = [max(e, cut_mev) for e in bin_edges(nodes)]
-    pb_hi = [dosimetry._spe_bin_fluence(event, r0, None, [a, b])[0] if b > a else 0.0
+    pb_hi = [_k2021_bins(event, [a, b])[0] if b > a else 0.0
              for a, b in zip(edges[:-1], edges[1:])]
     full, hi = fold(point, bin_fluence(event, nodes)), fold(point, pb_hi)
     return {o: {q: (hi[o][q][0], 1.0 - hi[o][q][0] / full[o][q][0] if full[o][q][0] else 0.0)
@@ -459,7 +456,7 @@ def report(path: Path = DEST, events=None, walls=None) -> dict:
           "isotropic-2pi values are exactly half\n")
     for ev in events:
         pb = bin_fluence(ev, nodes)
-        print(f"== {ev}: R0 {ms.SPE_EVENTS[ev][0]:g} MV, phi(>30) "
+        print(f"== {ev}: {ms.spe_spectrum_label(ev)}, phi(>30) "
               f"{ms.spe_integral_fluence(ev):.3g} /cm2, binned {sum(pb):.3g} /cm2")
         print(f"{'wall':>7} {'skin D':>9} {'skin N':>9} {'skin I':>9} {'BFO D':>9} "
               f"{'BFO N':>9} {'Q_N':>5} {'rel':>6} {'maxnode':>7} {'thin%':>7} "
@@ -504,22 +501,22 @@ def report(path: Path = DEST, events=None, walls=None) -> dict:
         old = old_kernel_fold(ev)
         if grid[0] <= 147.5 <= grid[-1]:
             new = fold(interp_point(K, 147.5), pb)
-            print("  vs shipped one-wall kernel @147.5 g/cm2 (report only, not a gate):")
+            print("  vs legacy one-wall kernel (King spectrum) @147.5 g/cm2 (report only, not a gate):")
             for o, lab in (("skin", "skin"), ("deep", "BFO ")):
                 for q in ("D", "N"):
                     a, b = new[o][q][0], old[o][q][0]
                     r = f"{a/b:.3f}" if b else "n/a"
-                    print(f"    {lab} {q}: new {1e3*a:.4g}  shipped {1e3*b:.4g}  "
-                          f"new/shipped {r}  (isotropic-2pi {0.5*a/b if b else float('nan'):.3f})")
+                    print(f"    {lab} {q}: new {1e3*a:.4g}  old {1e3*b:.4g}  "
+                          f"new/old {r}  (isotropic-2pi {0.5*a/b if b else float('nan'):.3f})")
             cut = dosimetry._load_spe_kernel()["meta"]["nodes_mev"][0]
             dec = below_cut_share(interp_point(K, 147.5), ev, nodes, cut)
-            print(f"  decomposition: protons below the shipped kernel's first node ({cut:g} MeV)")
+            print(f"  decomposition: protons below the old kernel's first node ({cut:g} MeV)")
             for o, lab in (("skin", "skin"), ("deep", "BFO ")):
                 for q in ("D", "N"):
                     hi, share = dec[o][q]
                     b = old[o][q][0]
                     print(f"    {lab} {q}: share from <{cut:g} MeV {share:6.1%}   "
-                          f"new(>={cut:g})/shipped {hi / b if b else float('nan'):.3f}")
+                          f"new(>={cut:g})/old {hi / b if b else float('nan'):.3f}")
         flags = [r["wall"] for r in rows if r["bfo_maxnode"] > 0.5 or abs(r["thin_pct"]) > 5]
         if flags:
             print(f"  CHECK (bin fold): one node >50% of BFO N, or thinning >5%, at {flags} g/cm2")

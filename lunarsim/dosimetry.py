@@ -1499,9 +1499,10 @@ def _load_spe_depth_kernel() -> dict:
 
 
 def _spe_dNdE(E: float, r0: float, e0: Optional[float]) -> float:
-    """Differential proton spectrum dN/dE on the energy grid.
+    """LEGACY differential proton spectrum dN/dE (the shipped default is the
+    Koldobskiy et al. 2021 fit, make_source.k2021_dNdE).
 
-    Default is King (1974) exp-in-RIGIDITY, dN/dR ~ exp(-R/R0); on the energy grid
+    King (1974) exp-in-RIGIDITY, dN/dR ~ exp(-R/R0); on the energy grid
     dN/dE = dN/dR * dR/dE = exp(-R/R0) * (E+mp)/R with R = sqrt(E(E+2mp)). The
     legacy exp-in-ENERGY form (dN/dE ~ exp(-E/E0)) is used only when e0 is given."""
     if e0 is not None:
@@ -1511,15 +1512,15 @@ def _spe_dNdE(E: float, r0: float, e0: Optional[float]) -> float:
 
 
 def _spe_scale(event: str, r0: float, e0: Optional[float]) -> float:
-    """Factor turning the _spe_dNdE shape into /cm^2/MeV: its integral above 30 MeV
-    equals the event's measured phi(>30 MeV) anchor (make_source.spe_integral_fluence).
+    """LEGACY King path. Factor turning the _spe_dNdE shape into /cm^2/MeV: its
+    integral above 30 MeV equals the event's King phi(>30 MeV) anchor.
     Below 30 MeV the same shape is extrapolated (no anchor there)."""
     ms = _load_make_source()
     lo, hi, n = 30.0, 25000.0, 40000
     grid = [lo * (hi / lo) ** (i / (n - 1)) for i in range(n)]
     f = [_spe_dNdE(e, r0, e0) for e in grid]
     tot30 = sum(0.5 * (f[i] + f[i + 1]) * (grid[i + 1] - grid[i]) for i in range(n - 1))
-    return ms.spe_integral_fluence(event) / tot30
+    return ms.spe_integral_fluence(event, "king") / tot30
 
 
 def _spe_bin_fluence(event: str, r0: float, e0: Optional[float],
@@ -1538,21 +1539,39 @@ def _spe_bin_fluence(event: str, r0: float, e0: Optional[float],
     return [integ(edges[j], edges[j + 1]) for j in range(len(edges) - 1)]
 
 
+def _spe_model(scenario) -> tuple:
+    """(model, r0_MV, e0_MeV) of a scenario's spectrum. K2021 is the default; an
+    explicit r0_MV or e0_MeV, or spectrum="king", selects the LEGACY King form
+    (r0 then defaults to the event's SPE_EVENTS R0)."""
+    ms = _load_make_source()
+    e0 = getattr(scenario, "e0_MeV", None)
+    r0 = getattr(scenario, "r0_MV", None)
+    model = getattr(scenario, "spectrum", ms.SPE_SPECTRUM_DEFAULT) or ms.SPE_SPECTRUM_DEFAULT
+    if e0 is not None or r0 is not None or model == "king":
+        return "king", float(r0 or ms.SPE_EVENTS[scenario.event][0]), e0
+    return "k2021", None, None
+
+
 @functools.lru_cache(maxsize=32)
-def _spe_loglog_weights(event: str, r0: float, e0: Optional[float],
-                        nodes: tuple, m: int = 48) -> tuple:
+def _spe_loglog_weights(event: str, r0: Optional[float], e0: Optional[float],
+                        nodes: tuple, m: int = 48, model: str = "king") -> tuple:
     """Per node-interval quadrature ((t_k, w_k), ...): event fluence w_k [/cm^2] at
     fractional log-E position t_k between nodes j and j+1 (mirrors
-    paper/spe_depth_kernel.loglog_weights)."""
-    scale = _spe_scale(event, r0, e0)
+    paper/spe_depth_kernel.loglog_weights).  model "k2021": w_k is the exact
+    Koldobskiy et al. 2021 fluence in the sub-bin, F(>g_k) - F(>g_k+1); model "king":
+    the legacy King shape scaled to the >30 MeV anchor (midpoint rule)."""
+    ms = _load_make_source()
+    k2021 = model == "k2021"
+    scale = None if k2021 else _spe_scale(event, r0, e0)
     out = []
     for a, b in zip(nodes[:-1], nodes[1:]):
         g = [a * (b / a) ** (k / m) for k in range(m + 1)]
+        F = [ms.k2021_integral(event, x) for x in g] if k2021 else None
         pts = []
         for k in range(m):
             e = math.sqrt(g[k] * g[k + 1])
-            pts.append((math.log(e / a) / math.log(b / a),
-                        scale * _spe_dNdE(e, r0, e0) * (g[k + 1] - g[k])))
+            w = (F[k] - F[k + 1]) if k2021 else scale * _spe_dNdE(e, r0, e0) * (g[k + 1] - g[k])
+            pts.append((math.log(e / a) / math.log(b / a), w))
         out.append(tuple(pts))
     return tuple(out)
 
@@ -1643,6 +1662,8 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     sky fraction used, the depth the fold was evaluated at and whether that depth is
     inside the kernel grid. No CAL and no gauge: R is per unit free-field fluence,
     folded against the event's free-space omnidirectional fluence x sky fraction.
+    The spectrum is the event's Koldobskiy et al. 2021 Band fit unless the scenario
+    selects the legacy King form (_spe_model).
 
     A wall outside the kernel grid (above 200 g/cm^2) is folded at the nearest grid
     depth for reference only (in_grid False -> assess_spe marks it NOT ASSESSED; the
@@ -1650,14 +1671,13 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     K = _load_spe_depth_kernel()
     ms = _load_make_source()
     nodes = tuple(K["meta"]["nodes_mev"])
-    e0 = getattr(scenario, "e0_MeV", None)
-    r0 = getattr(scenario, "r0_MV", None) or ms.SPE_EVENTS[scenario.event][0]
+    model, r0, e0 = _spe_model(scenario)
     sky = float(getattr(scenario, "sky_fraction", SPE_SKY_ISOTROPIC))
     lo, hi = spe_kernel_depth_range()
     ad = spec.areal_density_gcm2()
     depth = min(max(ad, lo), hi)
     point = _spe_depth_point(K, depth)
-    weights = _spe_loglog_weights(scenario.event, float(r0), e0, nodes)
+    weights = _spe_loglog_weights(scenario.event, r0, e0, nodes, model=model)
 
     shells = {}
     for shell, _wT in K["meta"]["organs"]:
@@ -1669,7 +1689,9 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
         shells[shell] = res
     folded = sky * sum(w for pts in weights for _t, w in pts)
     return {"shells": shells, "folded_cm2": folded, "r0_MV": r0, "sky_fraction": sky,
-            "anchor_cm2": ms.spe_integral_fluence(scenario.event),
+            "spectrum": model,
+            "spectrum_label": ms.spe_spectrum_label(scenario.event, model, r0, e0),
+            "anchor_cm2": ms.spe_integral_fluence(scenario.event, model),
             "areal_gcm2": ad, "depth_gcm2": depth, "in_grid": lo <= ad <= hi,
             "kernel_path": _SPE_DEPTH_KERNEL_PATH}
 
@@ -1687,7 +1709,7 @@ def fold_spe_onewall(scenario: SPEScenario, spec) -> dict:
              + [N[-1]])
     e0 = getattr(scenario, "e0_MeV", None)
     r0 = getattr(scenario, "r0_MV", None) or ms.SPE_EVENTS[scenario.event][0]
-    pb = _spe_bin_fluence(scenario.event, r0, e0, edges)
+    pb = _spe_bin_fluence(scenario.event, r0, e0, edges)    # King shape, as shipped then
 
     cal = OUTER_GAUGE_ANCHOR_CAL * _gauge_corr(spec)
     shells = {}
@@ -1700,7 +1722,7 @@ def fold_spe_onewall(scenario: SPEScenario, spec) -> dict:
             res[q] = (val, sem)
         shells[shell] = res
     return {"shells": shells, "penetrating_cm2": sum(pb), "r0_MV": r0,
-            "anchor_cm2": ms.spe_integral_fluence(scenario.event)}
+            "anchor_cm2": ms.spe_integral_fluence(scenario.event, "king")}
 
 
 def _spe_kernel_calibrated(spec) -> bool:
@@ -1733,7 +1755,7 @@ class SPEAssessment:
     than a flux times mission time."""
     event_dose_gy: float            # absorbed dose for the whole event (headline shell)
     quality_factor: float
-    event_fluence_cm2: float        # real total event proton fluence used to normalise
+    event_fluence_cm2: float        # free-space event proton fluence above 30 MeV
     sim_fluence_cm2: float          # event fluence folded (10 MeV-20 GeV) x sky fraction
     scenario_name: str = ""
     rel_err: Optional[float] = None
@@ -1750,6 +1772,8 @@ class SPEAssessment:
     kernel_max_gcm2: Optional[float] = None   # thickest depth in the kernel grid
     sky_fraction: float = 0.5                 # 0.5 isotropic / 1.0 beamed upper bound
     material_indicative: bool = False         # <80% of the column Al-equivalent
+    spectrum: str = "k2021"                   # "k2021" (shipped) | "king" (legacy)
+    spectrum_label: str = ""                  # human-readable spectrum provenance
 
     @property
     def validity_note(self) -> str:
@@ -1828,6 +1852,7 @@ class SPEAssessment:
             "event_mSv": round(self.event_msv, 1),
             "quality_factor": round(self.quality_factor, 2),
             "event_fluence_cm2": self.event_fluence_cm2,
+            "spectrum": self.spectrum,
             "limit_mSv": DOSE_LIMITS_MSV[limit_key],
             "fraction_of_limit": round(self.fraction_of(limit_key), 3),
             "verdict": self.verdict(limit_key),
@@ -1886,6 +1911,8 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         kernel_max_gcm2=spe_kernel_depth_range()[1],
         sky_fraction=fold["sky_fraction"],
         material_indicative=_spe_material_indicative(spec),
+        spectrum=fold["spectrum"],
+        spectrum_label=fold["spectrum_label"],
     )
 
 

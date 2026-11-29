@@ -130,52 +130,55 @@ TIERS = {"quick": QUICK_LOOK, "full": FULL_RUN}
 class SPEScenario:
     name: str
     event: str               # named solar-max design event in make_source.SPE_EVENTS
-    fluence_cm2: float       # total event proton fluence over the sampled 10-3000
-                             #   MeV band, /cm^2 (the phi>30 anchor integrated to band)
+    fluence_cm2: float       # free-space event proton fluence over the sampled
+                             #   10 MeV-20 GeV band, /cm^2 (K2021 fit; display only,
+                             #   dosimetry.fold_spe integrates the spectrum itself)
     zenith_deg: float = 45.0     # Sun elevation: look-direction from zenith
     azimuth_deg: float = 0.0
     cone_deg: float = 25.0       # angular half-spread of the arriving beam
-    r0_MV: Optional[float] = None   # override characteristic rigidity; None -> event default
+    r0_MV: Optional[float] = None   # LEGACY King rigidity; set -> King spectrum
     e0_MeV: Optional[float] = None  # LEGACY: exp-in-energy spectrum instead of rigidity
+    # Spectrum model: "k2021" = Koldobskiy et al. 2021 GLE Band fit (shipped
+    # default since 2026-11-29); "king" = legacy King exp-in-rigidity (pre-11-29).
+    spectrum: str = "k2021"
     # Fraction of the free-space omnidirectional event fluence that reaches the
     # habitat (dosimetry.fold_spe). 0.5 = isotropic event, the Moon blocks the lower
     # 2 pi (HZETRN/OLTARIS lunar-surface convention, same as the GCR upper
     # hemisphere). 1.0 = the whole event fluence arrives from the sky: a beamed /
-    # strongly anisotropic event, the upper bound. The SPE_EVENTS fluences are
-    # free-space omnidirectional event integrals (checked 2026-11-27 against
-    # Koldobskiy et al. 2021, A&A 647, A132, Tables 1-2: >30 MeV within ~15%).
+    # strongly anisotropic event, the upper bound. The K2021 fluences are
+    # free-space omnidirectional event integrals (Koldobskiy et al. 2021,
+    # A&A 647, A132), so the sky fraction applies to them directly.
     sky_fraction: float = 0.5
 
 
 # The physically-worst SPE differs by shielding regime (a genuine physics fork).
-# The make_source SPE spectra are now exp-in-RIGIDITY (King-1974 form), each event
-# anchored to its measured phi(>30 MeV); fluence_cm2 is that anchor integrated over
-# the source's sampled 10-3000 MeV band.
+# The SPE spectra are the Koldobskiy et al. 2021 (A&A 647, A132) modified Band
+# fits to each event's GLEs (make_source.k2021_*); fluence_cm2 is that fit
+# integrated over the source's sampled 10 MeV-20 GeV band (display only).
 #
 #   Behind the thick 147 g/cm^2 regolith wall the crew see, protons below ~420 MeV
 #   are stopped, so residual deep-organ/BFO dose is driven by the HARD tail. Feb-1956
-#   (GLE 5, R0=220 MV) is the hardest modern event: despite ~9x LESS total fluence
-#   than Aug-1972, its penetrating fluence above the wall cutoff is ~11x higher, so it
-#   is the most dangerous event *inside* the shielded habitat -- the design worst case.
+#   (GLE 5) is the hardest modern event: with ~13x LESS total fluence than Aug-1972,
+#   its fluence above 430 MeV is ~18x higher, so it is the most dangerous event
+#   *inside* the shielded habitat -- the design worst case.
 WORST_CASE_SPE = SPEScenario(
     name="Worst-case SPE inside shield (Feb-1956 / GLE 5, hard)",
-    event="feb1956", fluence_cm2=1.589e9, zenith_deg=45.0, cone_deg=25.0)
+    event="feb1956", fluence_cm2=3.091e9, zenith_deg=45.0, cone_deg=25.0)
 
-# Soft, extreme-fluence Aug-1972-class event: worst for SKIN / thin shielding / acute
-# surface risk, but its soft protons are largely stopped by thick regolith. Kept for
-# the crossover comparison (higher skin dose, lower deep dose than Feb-1956).
+# Soft, extreme-fluence Aug-1972-class event (GLE 24+25): worst for SKIN / thin
+# shielding / acute surface risk, but its soft protons are largely stopped by thick
+# regolith. Kept for the crossover comparison (higher skin dose, lower deep dose
+# than Feb-1956).
 SOFT_SPE = SPEScenario(
     name="Soft high-fluence SPE (Aug-1972 class)",
-    event="aug1972", fluence_cm2=1.386e10, zenith_deg=45.0, cone_deg=25.0)
+    event="aug1972", fluence_cm2=3.945e10, zenith_deg=45.0, cone_deg=25.0)
 
-# Intermediate Oct-1989 GLE-series event (R0=150 MV): a harder-than-Aug-1972 but
-# softer-than-Feb-1956 spectrum at large fluence. Lies between SOFT_SPE and
-# WORST_CASE_SPE in both skin and deep dose, so it fills the design envelope the
-# other two bracket. fluence_cm2 is the phi(>30 MeV)=1.5e9 anchor integrated over
-# the sampled 10-3000 MeV band (ratio 1.971 for the R0=150 King shape).
+# Intermediate Oct-1989 GLE-series event (GLE 43+44+45): harder than Aug-1972 but
+# softer than Feb-1956, at large fluence. Lies between SOFT_SPE and WORST_CASE_SPE
+# in deep dose, so it fills the design envelope the other two bracket.
 OCT1989_SPE = SPEScenario(
     name="Hard-intermediate SPE (Oct-1989 GLE series)",
-    event="oct1989", fluence_cm2=2.957e9, zenith_deg=45.0, cone_deg=25.0)
+    event="oct1989", fluence_cm2=3.699e9, zenith_deg=45.0, cone_deg=25.0)
 
 
 # Viewer blocks. ParticleType colouring separates the penetrating secondary
@@ -449,7 +452,8 @@ def generate_source(run_dir: Path, tier: RunTier,
             "--beam-spot", str(beam_spot_cm),
             "--out", str(out),
         ]
-        if spe.r0_MV is not None:            # override event's characteristic rigidity
+        cmd += ["--spe-spectrum", spe.spectrum]
+        if spe.r0_MV is not None:            # LEGACY King with this rigidity
             cmd += ["--spe-r0", str(spe.r0_MV)]
         if spe.e0_MeV is not None:           # LEGACY exp-in-energy spectrum
             cmd += ["--spe-e0", str(spe.e0_MeV)]
