@@ -171,5 +171,37 @@ class TestK2021Shipped(unittest.TestCase):
         self.assertGreater(k["shells"]["deep"]["N"][0], 1.4 * o["shells"]["deep"]["N"][0])
 
 
+class TestSpectrumUncertaintyDisplay(unittest.TestCase):
+    """The SPE headline ± is the quoted K2021 fit accuracy (dominant), not MC."""
+
+    def setUp(self):
+        self.result = _Result(HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
+                                          walls=[WallLayer("aluminium", 20.0)]))
+
+    def test_k2021_carries_quoted_fit_accuracy_king_does_not(self):
+        import dataclasses
+        for sc in (WORST_CASE_SPE, OCT1989_SPE, SOFT_SPE):
+            a = dosimetry.assess_spe(self.result, sc)
+            self.assertAlmostEqual(a.spectrum_uncert,
+                                   ms.k2021_fit_accuracy(sc.event) / 100.0)
+        self.assertAlmostEqual(dosimetry.assess_spe(self.result, WORST_CASE_SPE)
+                               .spectrum_uncert, 0.21)
+        king = dosimetry.assess_spe(self.result,
+                                    dataclasses.replace(WORST_CASE_SPE, spectrum="king"))
+        self.assertIsNone(king.spectrum_uncert)
+
+    def test_card_shows_spectrum_fit_not_mc(self):
+        try:
+            from lunarsim import gui
+        except ImportError:
+            self.skipTest("dash not installed")
+        import dataclasses
+        a = dosimetry.assess_spe(self.result, WORST_CASE_SPE)
+        a = dataclasses.replace(a, rel_err=0.007)
+        self.assertEqual(gui._spe_pm(a), " (±~21%, spectrum fit)")
+        king = dataclasses.replace(a, spectrum_uncert=None)
+        self.assertEqual(gui._spe_pm(king), gui._pm(0.007))
+
+
 if __name__ == "__main__":
     unittest.main()

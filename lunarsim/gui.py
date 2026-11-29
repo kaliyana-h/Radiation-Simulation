@@ -738,6 +738,19 @@ def _pm(rel, sep=" ± ", unknown=" (error n/a)"):
     return f"{sep}{rel:.1%}" if rel < 0.095 else f"{sep}{rel:.0%}"
 
 
+def _spe_pm(a):
+    """Headline ± for an SPE dose: the dominant uncertainty only.
+
+    For the shipped K2021 spectra that is the event's quoted fit accuracy (stated
+    as-is, not propagated through the fold), which dwarfs the kernel MC error; the
+    MC error is kept for the analysis tab and the report. Legacy King has no quoted
+    spectrum error, so it falls back to the MC error."""
+    u = getattr(a, "spectrum_uncert", None)
+    if u:
+        return f" (±~{u * 100:.0f}%, spectrum fit)"
+    return _pm(a.rel_err)
+
+
 def _kv(k, v):
     return html.Div(style={"display": "flex", "justifyContent": "space-between",
                            "fontSize": "13px", "padding": "5px 0",
@@ -2228,7 +2241,7 @@ def _spe_score_card(a):
     verdict = a.verdict("nasa_30day")
     colour = VERDICT_COLOUR.get(verdict, METRIC)
     frac = a.fraction_of("nasa_30day") * 100
-    rel = _pm(a.rel_err)
+    rel = _spe_pm(a)
     if a.calibrated:
         verdict_line = (f"{verdict} · {frac:.0f}% of the "
                         f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv 30-day BFO limit")
@@ -2288,7 +2301,7 @@ def _spe_analysis_body(a, job):
     skin_err = _pm(a.skin_rel_err) if a.skin_msv is not None else ""
     return [
         _kv("◆ BFO EVENT DOSE-EQUIVALENT", f"{a.event_msv:.0f} mSv"
-            f"{_pm(a.rel_err)}"),
+            f"{_spe_pm(a)}" + (f" · MC{_pm(a.rel_err)}" if a.spectrum_uncert else "")),
         _kv("Verdict (30-day BFO limit)", verdict),
         _kv("Skin dose-equivalent (event)", skin_line + skin_err),
         _kv("Absorbed dose, BFO (event)", f"{a.event_mgy:.1f} mGy"),
@@ -2320,8 +2333,10 @@ def _spe_analysis_body(a, job):
                  "event spectra are the Koldobskiy et al. 2021 neutron-monitor + "
                  "spacecraft Band fits to each event's GLEs, quoted to 13–27%, and "
                  "extrapolated below 15 MeV (which matters for skin behind thin walls, "
-                 "not for BFO behind thick ones); the ± is the kernel's Monte-Carlo "
-                 "error only, not the spectrum uncertainty.",
+                 "not for BFO behind thick ones). The headline ± is that quoted "
+                 "spectrum-fit accuracy, stated as-is (not propagated through the "
+                 "fold); the kernel's Monte-Carlo error is far smaller and is shown "
+                 "separately as 'MC ±'.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2442,6 +2457,9 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- 30-day BFO limit: {s['limit_mSv']:.0f} mSv "
               f"({s['fraction_of_limit'] * 100:.1f}% used)",
               f"- **Verdict: {s['verdict']}**",
+              f"- Spectrum-fit uncertainty (K2021 quoted, not propagated): "
+              + (f"±~{spe.spectrum_uncert * 100:.0f}%" if spe.spectrum_uncert
+                 else "n/a (legacy King spectrum)"),
               f"- MC error (kernel statistics only): "
               + _pm(spe.rel_err, sep="±", unknown="n/a"),
               f"- Method: depth-resolved response-kernel fold (variance-reduced)"

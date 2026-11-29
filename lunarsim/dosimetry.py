@@ -1774,6 +1774,10 @@ class SPEAssessment:
     material_indicative: bool = False         # <80% of the column Al-equivalent
     spectrum: str = "k2021"                   # "k2021" (shipped) | "king" (legacy)
     spectrum_label: str = ""                  # human-readable spectrum provenance
+    # Quoted K2021 fit accuracy for the event (max over its GLEs), as a
+    # fraction. The dominant SPE uncertainty; stated as-is, NOT propagated
+    # through the fold. None for the legacy King spectrum (no quoted error).
+    spectrum_uncert: Optional[float] = None
 
     @property
     def validity_note(self) -> str:
@@ -1913,6 +1917,8 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         material_indicative=_spe_material_indicative(spec),
         spectrum=fold["spectrum"],
         spectrum_label=fold["spectrum_label"],
+        spectrum_uncert=(_load_make_source().k2021_fit_accuracy(scenario.event) / 100.0
+                         if fold["spectrum"] == "k2021" else None),
     )
 
 
