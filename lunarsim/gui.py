@@ -2149,7 +2149,7 @@ def _thinwall_note(calibrated):
                 "the wall is too thin to build a full shower.")
     return ("#d29922",
             "Thin-wall regime, non-aluminium wall: folded on the aluminium transport "
-            "kernel (the 10-ion per-element kernel exists only for aluminium), so the "
+            "kernel (this wall material's 10-ion per-element kernel is not installed), so the "
             "absolute dose is indicative — the regime is right, the material scaling "
             "approximate. For hydrogen-rich walls such as polyethylene the aluminium "
             "proxy is expected to overstate the dose by a few to ~20%.")

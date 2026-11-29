@@ -1316,9 +1316,11 @@ class TestGcrThinWallFold(unittest.TestCase):
         self.assertIsNotNone(a)
 
     def test_perelement_kernel_flags_non_aluminium_walls_indicative(self):
-        """The per-element kernel is aluminium-only: under it a polyethylene or suit
-        wall folds on Al transport and must NOT be reported as material-calibrated
-        (review 2026-11-15). An aluminium wall stays calibrated."""
+        """Without its own per-element kernel a polyethylene or suit wall folds on Al
+        transport and must NOT be reported as material-calibrated (review
+        2026-11-15). An aluminium wall stays calibrated. Each material check skips
+        once that material's per-element kernel is installed (see
+        test_perelem_material for the installed path)."""
         from lunarsim import dosimetry
         from lunarsim.spec import eva_suit_spec
         if not dosimetry._has_perelem_kernel():
@@ -1329,9 +1331,11 @@ class TestGcrThinWallFold(unittest.TestCase):
         al = HabitatSpec(name="al", shape="dome", inner_radius_cm=750.0,
                          walls=[WallLayer("aluminium", 2.025 / 2.7)])
         with dosimetry.use_model(pe):
-            self.assertEqual(dosimetry._gcr_fold_material(poly), "aluminium")
-            self.assertFalse(dosimetry._gcr_thinwall_calibrated(poly))
-            self.assertFalse(dosimetry._gcr_thinwall_calibrated(eva_suit_spec()))
+            if not dosimetry._has_perelem_material_kernel("polyethylene"):
+                self.assertEqual(dosimetry._gcr_fold_material(poly), "aluminium")
+                self.assertFalse(dosimetry._gcr_thinwall_calibrated(poly))
+            if not dosimetry._has_perelem_material_kernel("evasuit"):
+                self.assertFalse(dosimetry._gcr_thinwall_calibrated(eva_suit_spec()))
             self.assertTrue(dosimetry._gcr_thinwall_calibrated(al))
 
     def test_eva_kernel_is_shell_corrected_composition(self):

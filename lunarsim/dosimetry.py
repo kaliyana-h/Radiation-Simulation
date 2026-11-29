@@ -1093,6 +1093,28 @@ def _load_gcr_thinwall_kernel_perelem() -> dict:
     with open(_GCR_THINWALL_KERNEL_PERELEM) as fh:
         return json.load(fh)
 
+
+# Per-element kernels transported through a NON-aluminium wall (same 10 ions, base +
+# 20 GeV/n tail nodes, shell wall, production skin; built by
+# paper/kernel_material_perelem.py, bare anchor shared with the Al kernel). Under the
+# per-element model a polyethylene / suit wall folds on its own file when present and
+# falls back to the aluminium per-element kernel (flagged indicative) when not.
+_GCR_THINWALL_KERNEL_PERELEM_MATERIAL = {
+    "polyethylene": Path(__file__).with_name("data") / "gcr_thinwall_kernel_perelem_poly.json",
+    "evasuit":      Path(__file__).with_name("data") / "gcr_thinwall_kernel_perelem_eva.json",
+}
+
+
+def _has_perelem_material_kernel(material: str) -> bool:
+    path = _GCR_THINWALL_KERNEL_PERELEM_MATERIAL.get(material)
+    return bool(path and path.exists())
+
+
+@functools.lru_cache(maxsize=None)
+def _load_gcr_thinwall_kernel_perelem_material(material: str) -> dict:
+    with open(_GCR_THINWALL_KERNEL_PERELEM_MATERIAL[material]) as fh:
+        return json.load(fh)
+
 # Wall materials that fold against each material-specific kernel. The EVA kernel is
 # built through the EVASuit laminate and absorbs the thin LCVG liner via areal
 # density, so both suit layers count as its calibration family.
@@ -1128,10 +1150,10 @@ def _gcr_calibration_material(spec) -> str:
     against the aluminium kernel."""
     from .spec import SUIT_MATERIALS
     if (any(w.material in SUIT_MATERIALS for w in spec.walls)
-            and _has_gcr_kernel("evasuit")):
+            and (_has_gcr_kernel("evasuit") or _has_perelem_material_kernel("evasuit"))):
         return "evasuit"
     if (any(w.material == "polyethylene" for w in spec.walls)
-            and _has_gcr_kernel("polyethylene")):
+            and (_has_gcr_kernel("polyethylene") or _has_perelem_material_kernel("polyethylene"))):
         return "polyethylene"
     return "aluminium"
 
@@ -1262,7 +1284,10 @@ def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = Non
     # (single-element _raw_gcr_integral) folded on a 5-ion kernel, or vice versa,
     # would double- or under-count a band -- so if the file is absent the fold uses
     # the non-perelement spectrum and falls back to the material kernel.
-    if model.perelement == "perelement" and _has_perelem_kernel():
+    if model.perelement == "perelement" and _has_perelem_material_kernel(material):
+        kernel_path = _GCR_THINWALL_KERNEL_PERELEM_MATERIAL[material]
+        K = _load_gcr_thinwall_kernel_perelem_material(material)
+    elif model.perelement == "perelement" and _has_perelem_kernel():
         kernel_path = _GCR_THINWALL_KERNEL_PERELEM
         K = _load_gcr_thinwall_kernel_perelem()
     else:
@@ -1392,11 +1417,13 @@ def areal_density_confidence(ad_gcm2: float) -> dict:
 
 def _gcr_fold_material(spec) -> str:
     """The material whose R(E) transport fold_gcr_thinwall ACTUALLY loads for this
-    design. The per-element kernel is aluminium-only, so while it is active every wall
-    -- polyethylene and suit laminate included -- folds on aluminium transport, even
-    though _gcr_calibration_material names the (legacy, 5-ion) material kernel."""
+    design. Under the per-element model a polyethylene / suit wall folds on its own
+    per-element kernel when that file is installed; otherwise it folds on the
+    aluminium per-element kernel (and is flagged indicative), even though
+    _gcr_calibration_material names the material."""
     if current_model().perelement == "perelement" and _has_perelem_kernel():
-        return "aluminium"
+        material = _gcr_calibration_material(spec)
+        return material if _has_perelem_material_kernel(material) else "aluminium"
     return _gcr_calibration_material(spec)
 
 
