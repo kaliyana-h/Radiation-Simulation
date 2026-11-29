@@ -1,4 +1,4 @@
-SPE depth kernel spe_proton_kernel_depth_pass3.json: 11 depths, 265 nodes 10-20000 MeV, 8 seeds
+SPE depth kernel spe_proton_kernel_depth.json: 11 depths, 265 nodes 10-20000 MeV, 8 seeds
 provenance: {'git': 'fdc904f0', 'engine': 'kernel_gen', 'lis_form': 'rigidity', 'perelement': 'perelement', 'emax_per_nuc': 20000.0, 'shape': 'pernuc', 'cal': 0.9493345471984778, 'date': '2026-11-27T11:30Z'}
 sky fraction 1 (beamed upper bound; GUI default 0.5); isotropic-2pi values are exactly half
 
