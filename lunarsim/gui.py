@@ -1992,7 +1992,7 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
         score = ab.annual_msv
         rel_txt, qf_label, cmp_line = "", None, None
     eq_sub = (f"ISS baseline = 0.70 mSv/day | ratio: {ratio:.2f}×"
-              + (f" | NASA Q: {cmp_nasa.equiv_rate_msv_day:.3f}" if cmp_nasa is not None else ""))
+              + (f" | NASA-Q dose eq.: {cmp_nasa.equiv_rate_msv_day:.3f} mSv/day" if cmp_nasa is not None else ""))
     phantom_pt = (f"{a.annual_msv:.1f} mSv/year" if a is not None else "n/a")
     phantom_rel = _phantom_err_text(job.result)
     phantom_note = ("central self-shielded point — noisier diagnostic"
