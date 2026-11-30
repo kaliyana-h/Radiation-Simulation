@@ -180,6 +180,36 @@ class Harness(unittest.TestCase):
             self.assertIn("w0.5_base w0.5_tail", script)
             self.assertIn("xargs", script)
 
+    def test_runner_executes_and_skips_finished_runs(self):
+        """Run the generated run_all.sh under bash (set -u) with a fake TOPAS: it must
+        launch every unfinished run exactly once and skip one that has its first CSV."""
+        import os
+        import shutil
+        import subprocess
+        from lunarsim.kernel_gen import config, templates
+        if shutil.which("bash") is None:
+            self.skipTest("bash not available")
+        f0, _ = templates.scorer_csv_names(config.organs_from_reference()[0][0])
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "batch"
+            with mock.patch.object(self.h, "ANCHORS",
+                                   {"evasuit": (self.h.Anchor(0.5, 22.0, 1, 1),)}):
+                n = self.h.emit("evasuit", out)
+            done = sorted((out / "w0.5_base" / "runs").iterdir())[0]
+            (done / f"{f0}.csv").write_text("x\n")
+            fake = Path(d) / "fake_topas"
+            fake.write_text('#!/usr/bin/env bash\ntouch ran.marker\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, TOPAS=str(fake), NPROC="4", TOPAS_G4_DATA_DIR=d)
+            p = subprocess.run(["bash", str(out / "run_all.sh")], env=env,
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("unbound", p.stderr)
+            self.assertIn(f"running {n - 1} TOPAS jobs", p.stdout)
+            ran = list(out.glob("*/runs/*/ran.marker"))
+            self.assertEqual(len(ran), n - 1)
+            self.assertFalse((done / "ran.marker").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -241,7 +241,7 @@ def _write_runner(out: Path, order: list) -> None:
         'LIST=$(mktemp)\n'
         'for d in "${ORDER[@]}"; do\n'
         '  for r in "$d"/runs/*/; do\n'
-        f'    [ -f "$r{f0}.csv" ] || echo "${{r%/}}"\n'
+        f'    [ -f "${{r}}{f0}.csv" ] || echo "${{r%/}}"\n'
         '  done\n'
         'done > "$LIST"\n'
         'echo "running $(wc -l < "$LIST") TOPAS jobs, $NPROC at a time..."\n'
