@@ -1,0 +1,12 @@
+evasuit per-element candidate gcr_thinwall_kernel_perelem_eva_candidate.json vs gcr_thinwall_kernel_perelem.json (phi 400 MV, same areal density; Al interpolated as the GUI fold does)
+   wall   E mat/Al  D mat/Al  E rel SEM  Qbar mat / Al   H share of E   legacy 5-ion E mat/Al
+      0      1.000     1.000       4.2%   3.00 /  3.00        32.3%                   1.000
+    0.5      0.946     0.942       3.6%   2.99 /  2.98        29.2%                   1.014
+      1      0.985     0.977       4.0%   2.97 /  2.94        31.8%                   0.992
+
+checks (tool vs itself; a FAIL is a reason to look, not to refit):
+  PASS  bare anchor identical to Al  [copied 0 g/cm2 point]
+  PASS  E MC rel SEM < 10% at every walled anchor  [0.5: 3.6%, 1: 4.0%]
+  PASS  EVA E within 10% of Al at <= 1 g/cm2  [0.946, 0.985]
+
+to ship (user's call): mv lunarsim/data/gcr_thinwall_kernel_perelem_eva_candidate.json lunarsim/data/gcr_thinwall_kernel_perelem_eva.json and restart the GUI (dosimetry loads only the un-suffixed name; delete it to fall back to Al).
