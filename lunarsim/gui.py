@@ -62,7 +62,7 @@ GROUND   = "#6b7280"
 SHAPE_LABELS = {"dome": "Dome (half-sphere)", "cylinder": "Cylinder",
                 "quonset": "Half-cylinder (tunnel)",
                 "buried": "Buried cylinder (regolith-covered)",
-                "eva": "EVA suit (single crew)"}
+                "eva": "EVA suit"}
 # Regolith terrain (composition only; mass/areal-density identical). Mare is the
 # default and reproduces every shipped anchor; highland is the far-side / polar
 # feldspathic soil with far less Ti+Fe (a weaker secondary-neutron producer).
