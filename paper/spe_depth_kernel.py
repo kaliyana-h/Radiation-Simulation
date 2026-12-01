@@ -35,7 +35,8 @@ The report prints both. Which one the GUI uses is a decision for later.
 KNOWN LIMITS (also stamped into the JSON meta):
   * spherical shell, vacuum world: no lunar floor, so no ground albedo neutrons
     (same as the GCR kernel);
-  * Al stands in for every wall material (per-element GCR convention);
+  * the Al kernel stands in for any wall material without its own kernel
+    (see PER-MATERIAL below);
   * the K2021 fits are valid above 15 MeV and extrapolated below (10-15 MeV),
     which matters only for the skin behind walls under ~1 g/cm2.
 
@@ -59,6 +60,18 @@ Top-up (densify the node grid at each depth's range threshold, then merge):
   bash runs/spe_depth_topup/run_all.sh 2>&1 | tee runs/spe_depth_topup.log
   .venv/bin/python paper/spe_depth_kernel.py merge --out runs/spe_depth_topup
   .venv/bin/python paper/spe_depth_kernel.py report | tee paper/spe_depth_kernel_report.txt
+
+PER-MATERIAL (2026-12-01). `--material polyethylene|evasuit` (BEFORE the subcommand)
+builds the same kernel through the real wall material: same phantom, nodes, seeds
+and scorers; depth grids poly 0-75 g/cm2 (geometry cap), evasuit 0-2 g/cm2. Run names
+carry the material; output is ..._poly_candidate.json / ..._eva_candidate.json and
+the report adds material/Al ratios at equal g/cm2 (bare point must be ~1). A
+`threshold` batch (CSDA-placed nodes around each depth's range threshold, Bethe
+ranges used only for node placement) is emitted with the base batch so fewer top-up
+passes are needed. The whole sequence is paper/run_spe_material.sh:
+  bash paper/run_spe_material.sh evasuit 2>&1 | tee runs/spe_eva.log
+Promote with git mv to spe_proton_kernel_depth_{poly,eva}.json; dosimetry then folds
+>=80%-family designs inside the grid on it (no amber), everything else on Al.
 """
 from __future__ import annotations
 
@@ -91,30 +104,157 @@ SCORERS = {"D": "DoseToMedium", "I": "DoseEquivalent_ICRP", "N": "DoseEquivalent
 SKY_FRACTION = 1.0        # report convention (beamed); the GUI default is 0.5 = isotropic 2 pi
 DATA = REPO_ROOT / "lunarsim" / "data"
 DEST = DATA / "spe_proton_kernel_depth.json"
+AL_DEST = DEST
 SHIPPED = DATA / "spe_proton_kernel.json"
 WORLD_HALF_CM = config.BEAM_RADIUS_CM + 50.0
+
+# Per-material wall kernels (2026-12-01). Same shell geometry, phantom, node grid,
+# scorers and seeds; only the wall material and the depth grid change. Each output
+# is a CANDIDATE; promote with git mv to the "shipped" name (dosimetry picks it up
+# when present). Depth grids stop where the geometry allows (R_out < source sphere,
+# spot inside the world): polyethylene 75 g/cm2 is R_out 94.8 cm, spot 130 cm.
+# The suit grid brackets the 0.28 g/cm2 two-layer suit (and a doubled suit).
+MATERIAL_SETUP = {
+    "aluminium": {"depths": list(DEPTHS_GCM2), "dest": AL_DEST, "shipped": AL_DEST},
+    "polyethylene": {"depths": [0.0, 2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 75.0],
+                     "dest": DATA / "spe_proton_kernel_depth_poly_candidate.json",
+                     "shipped": DATA / "spe_proton_kernel_depth_poly.json"},
+    "evasuit": {"depths": [0.0, 0.25, 0.5, 1.0, 2.0],
+                "dest": DATA / "spe_proton_kernel_depth_eva_candidate.json",
+                "shipped": DATA / "spe_proton_kernel_depth_eva.json"},
+}
+
+
+def set_material(material: str) -> None:
+    """Point the module (run names, manifests, default depths and output) at one wall
+    material. Aluminium is the default and leaves every Al name byte-identical."""
+    global MATERIAL, DEPTHS_GCM2, DEST
+    if material not in MATERIAL_SETUP:
+        raise SystemExit(f"unknown material {material!r}; one of {sorted(MATERIAL_SETUP)}")
+    MATERIAL = material
+    DEPTHS_GCM2 = list(MATERIAL_SETUP[material]["depths"])
+    DEST = MATERIAL_SETUP[material]["dest"]
+
+
+# --------------------------------------------------------------------------
+# CSDA range (Bethe, no shell/density corrections) -- used ONLY to place extra
+# energy nodes around each depth's range threshold before the first run, so the
+# per-material kernels need fewer top-up passes. It never enters a dose.
+# --------------------------------------------------------------------------
+_ELEMENT_ZA_I = {"Hydrogen": (0.99212, 19.2), "Carbon": (0.49955, 81.0),
+                 "Nitrogen": (0.49976, 82.0), "Oxygen": (0.50002, 95.0),
+                 "Fluorine": (0.47372, 115.0), "Chlorine": (0.47951, 174.0),
+                 "Aluminum": (0.48181, 166.0)}
+_ZA_I = {"aluminium": (0.48181, 166.0), "polyethylene": (0.57034, 57.4),
+         "water": (0.55509, 75.0)}
+_MP, _ME = 938.272, 0.510999
+
+
+def _za_i(material: str) -> tuple:
+    if material in _ZA_I:
+        return _ZA_I[material]
+    defn = config.MATERIALS[material]["defn"]
+    comps = [c.strip('"') for c in defn[0].split("=")[1].split()[1:]]
+    fr = [float(x) for x in defn[1].split("=")[1].split()[1:]]
+    tot = sum(fr)
+    za = sum(f / tot * _ELEMENT_ZA_I[c][0] for c, f in zip(comps, fr))
+    lni = sum(f / tot * _ELEMENT_ZA_I[c][0] * math.log(_ELEMENT_ZA_I[c][1])
+              for c, f in zip(comps, fr)) / za
+    return za, math.exp(lni)
+
+
+def _stopping(e_mev: float, za: float, i_ev: float) -> float:
+    """Proton mass stopping power [MeV cm^2/g] (Bethe)."""
+    g = 1.0 + e_mev / _MP
+    b2 = 1.0 - 1.0 / (g * g)
+    r = _ME / _MP
+    tmax = 2 * _ME * b2 * g * g / (1 + 2 * g * r + r * r)
+    arg = 2 * _ME * b2 * g * g * tmax / (i_ev * 1e-6) ** 2
+    return 0.307075 * za / b2 * (0.5 * math.log(arg) - b2)
+
+
+def csda_range(e_mev: float, material: str, steps: int = 400) -> float:
+    """CSDA range [g/cm^2] from 1 MeV up (the <1 MeV residual is negligible here)."""
+    if e_mev <= 1.0:
+        return 0.0
+    za, i_ev = _za_i(material)
+    x0, x1 = math.log(1.0), math.log(e_mev)
+    h = (x1 - x0) / steps
+    tot = 0.0
+    for k in range(steps + 1):
+        e = math.exp(x0 + k * h)
+        w = 0.5 if k in (0, steps) else 1.0
+        tot += w * e / _stopping(e, za, i_ev)
+    return tot * h
+
+
+def energy_for_range(r_gcm2: float, material: str) -> float:
+    """Inverse of csda_range by bisection (1 MeV - 20 GeV)."""
+    lo, hi = 1.0, 2.0e4
+    for _ in range(60):
+        mid = math.sqrt(lo * hi)
+        if csda_range(mid, material) < r_gcm2:
+            lo = mid
+        else:
+            hi = mid
+    return math.sqrt(lo * hi)
+
+
+THRESH_WATER_GCM2 = 2.0 * config.PHANTOM_R_CM   # a full phantom chord
+THRESH_SPLIT = 3                                # each window interval -> 3 (2 new nodes)
+THRESH_PAD = 1.1
+
+
+def threshold_window(wall_gcm2: float, material: str | None = None) -> tuple:
+    """(E_lo, E_hi) MeV: from just penetrating the wall to crossing the whole phantom
+    behind it. R(E) climbs steeply over this window (each shell switches on)."""
+    material = material or MATERIAL
+    e_lo = energy_for_range(wall_gcm2, material) if wall_gcm2 > 0 else NODES_MEV[0]
+    e_res = energy_for_range(THRESH_WATER_GCM2, "water")
+    e_hi = energy_for_range(wall_gcm2 + csda_range(e_res, material), material)
+    return e_lo, e_hi
+
+
+def threshold_plan(depths=None, nodes=NODES_MEV, seeds: int = SEEDS,
+                   split: int = THRESH_SPLIT, material: str | None = None) -> dict:
+    """{wall: [(E, 1, seeds), ...]}: new nodes splitting every base interval that
+    overlaps the depth's threshold window (padded x1.1 each side)."""
+    depths = DEPTHS_GCM2 if depths is None else depths
+    plan = {}
+    for d in depths:
+        lo, hi = threshold_window(d, material)
+        lo, hi = lo / THRESH_PAD, hi * THRESH_PAD
+        new = []
+        for a, b in zip(nodes[:-1], nodes[1:]):
+            if b > lo and a < hi:
+                new += split_interval(a, b, split)
+        if new:
+            plan[float(d)] = [(e, 1, seeds) for e in new]
+    return plan
 
 
 # --------------------------------------------------------------------------
 # geometry / illumination
 # --------------------------------------------------------------------------
-def shell_outer_cm(wall_gcm2: float, material: str = MATERIAL) -> float:
+def shell_outer_cm(wall_gcm2: float, material: str | None = None) -> float:
+    material = material or MATERIAL
     return config.WALL_RMIN_CM + wall_gcm2 / config.MATERIALS[material]["density"]
 
 
-def spot_cm(wall_gcm2: float, material: str = MATERIAL) -> float:
+def spot_cm(wall_gcm2: float, material: str | None = None) -> float:
     """Disc radius covering the shell rim with margin, never below production 22."""
+    material = material or MATERIAL
     need = SPOT_MARGIN * shell_outer_cm(wall_gcm2, material)
     return max(float(config.BEAM_SPOT_CM), SPOT_STEP_CM * math.ceil(need / SPOT_STEP_CM))
 
 
-def histories(wall_gcm2: float, hist0: int = HIST0, material: str = MATERIAL) -> int:
+def histories(wall_gcm2: float, hist0: int = HIST0, material: str | None = None) -> int:
     """Per-beam histories, scaled with spot area so per-run fluence ~ constant."""
     s = spot_cm(wall_gcm2, material)
     return max(hist0, int(round(hist0 * (s / config.BEAM_SPOT_CM) ** 2)))
 
 
-def phi_ff(wall_gcm2: float, hist0: int = HIST0, material: str = MATERIAL) -> float:
+def phi_ff(wall_gcm2: float, hist0: int = HIST0, material: str | None = None) -> float:
     return templates.phi_ff(spot_cm(wall_gcm2, material), histories(wall_gcm2, hist0, material))
 
 
@@ -127,8 +267,9 @@ def run_name(wall_gcm2: float, node: int, seed: int) -> str:
 
 
 def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: int = 1,
-                     hist0: int = HIST0, material: str = MATERIAL) -> str:
+                     hist0: int = HIST0, material: str | None = None) -> str:
     """One mono-energetic proton run: kernel_gen shell geometry + D/I/N scorers."""
+    material = material or MATERIAL
     mat = config.MATERIALS[material]
     spot = spot_cm(wall_gcm2, material)
     hist = histories(wall_gcm2, hist0, material)
@@ -208,8 +349,9 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
 # --------------------------------------------------------------------------
 # emit / collect
 # --------------------------------------------------------------------------
-def emit(out: Path, depths=DEPTHS_GCM2, nodes=NODES_MEV, seeds: int = SEEDS,
+def emit(out: Path, depths=None, nodes=NODES_MEV, seeds: int = SEEDS,
          threads: int = 1, hist0: int = HIST0) -> int:
+    depths = DEPTHS_GCM2 if depths is None else depths
     runs = out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     man = {"material": MATERIAL, "depths_gcm2": [float(d) for d in depths],
@@ -247,7 +389,8 @@ def _missing(out: Path, man: dict) -> list:
                        for q in QUANTS)]
 
 
-def collect(out: Path, dest: Path = DEST) -> dict:
+def collect(out: Path, dest: Path | None = None) -> dict:
+    dest = DEST if dest is None else dest
     man = json.loads((out / "manifest.json").read_text())
     if man.get("material") != MATERIAL:
         raise SystemExit(f"{out}: manifest material {man.get('material')!r} != {MATERIAL!r}")
@@ -286,9 +429,12 @@ def collect(out: Path, dest: Path = DEST) -> dict:
             "units": "R [Gy cm^2] per unit free-field scalar fluence (D, I, N)",
             "normalisation": ("no CAL; fold against event fluence x sky fraction "
                               "(1.0 directional / 0.5 isotropic 2pi)"),
-            "limits": ["spherical Al shell, vacuum world: no lunar floor albedo",
-                       "Al stands in for every wall material",
-                       "King-1974 spectrum extrapolated below 30 MeV (10-30 MeV bin)"],
+            "limits": ([f"spherical {MATERIAL} shell, vacuum world: no lunar floor albedo"]
+                       + (["Al stands in for every wall material"]
+                          if MATERIAL == "aluminium" else
+                          [f"{MATERIAL} transport; folds walls of its family only"])
+                       + [
+                       "K2021 spectrum extrapolated below 15 MeV (10-15 MeV slice)"]),
             "provenance": generate._provenance(),
             "status": "CANDIDATE (paper/spe_depth_kernel.py); not wired into fold_spe"},
          "H": {"points": points}}
@@ -440,7 +586,32 @@ def below_cut_share(point: dict, event: str, nodes: list, cut_mev: float) -> dic
                 for q in hi[o]} for o in hi}
 
 
-def report(path: Path = DEST, events=None, walls=None) -> dict:
+def vs_aluminium(K: dict, event: str, walls) -> list:
+    """Material kernel / shipped Al kernel at the same areal density, log-log fold
+    (the production fold). Report only, not a gate. The bare point (0 g/cm2) is the
+    same geometry in both, so its ratio must be 1 within MC: a free consistency check."""
+    Al = json.loads(AL_DEST.read_text())
+    ww = loglog_weights(event, K["meta"]["nodes_mev"])
+    wa = loglog_weights(event, Al["meta"]["nodes_mev"])
+    amax = Al["meta"]["depths_gcm2"][-1]
+    rows = []
+    print(f"  vs aluminium kernel at the same g/cm2 ({K['meta']['material']}/Al, "
+          "log-log fold, report only):")
+    for w in walls:
+        if w > amax:
+            continue
+        m = fold_loglog(interp_point(K, w), ww)
+        a = fold_loglog(interp_point(Al, w), wa)
+        r = {o: {q: (m[o][q] / a[o][q] if a[o][q] else float("nan")) for q in ("D", "N")}
+             for o in ("skin", "deep")}
+        rows.append((w, r))
+        print(f"    {w:6g} g/cm2  skin D {r['skin']['D']:.3f} N {r['skin']['N']:.3f}   "
+              f"BFO D {r['deep']['D']:.3f} N {r['deep']['N']:.3f}")
+    return rows
+
+
+def report(path: Path | None = None, events=None, walls=None) -> dict:
+    path = DEST if path is None else path
     from lunarsim import dosimetry
     K = json.loads(path.read_text())
     nodes = K["meta"]["nodes_mev"]
@@ -498,6 +669,8 @@ def report(path: Path = DEST, events=None, walls=None) -> dict:
                   f"{1e3*bN:9.4g} {(bN/bd if bd else 0):5.2f} {rel:6.3f} "
                   f"{row['bfo_maxnode']:7.2f} {thin:+7.1f} "
                   f"{(ll / bN if bN else float('nan')):7.3f} {thin_ll:+7.1f}")
+        if K["meta"].get("material", "aluminium") != "aluminium" and AL_DEST.exists():
+            vs_aluminium(K, ev, walls)
         old = old_kernel_fold(ev)
         if grid[0] <= 147.5 <= grid[-1]:
             new = fold(interp_point(K, 147.5), pb)
@@ -713,8 +886,12 @@ def topup_run_name(wall_gcm2: float, energy_mev: float, seed: int) -> str:
     return f"spe_{MATERIAL}_w{wall_gcm2:g}_e{energy_mev:g}_s{seed}"
 
 
-def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1) -> int:
-    K = json.loads(base.read_text())
+def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
+               hist0: int | None = None) -> int:
+    """hist0 given -> the base JSON need not exist yet (threshold batch emitted with
+    the base batch); topup_merge still checks hist0/spot_margin against it."""
+    K = (json.loads(base.read_text()) if hist0 is None else
+         {"meta": {"hist0": hist0, "spot_margin": SPOT_MARGIN}})
     hist0 = K["meta"]["hist0"]
     if K["meta"].get("spot_margin") != SPOT_MARGIN:
         raise SystemExit(f"{base}: spot_margin {K['meta'].get('spot_margin')} != "
@@ -891,9 +1068,22 @@ def topup_merge(base: Path, out: Path, dest: Path) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--material", default="aluminium", choices=sorted(MATERIAL_SETUP))
+    known, _ = pre.parse_known_args(argv)
+    set_material(known.material)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], parents=[pre],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    ph = sub.add_parser("threshold", help="extra nodes around each depth's range "
+                        "threshold (CSDA), emitted as a top-up batch beside the base")
+    ph.add_argument("--out", type=Path)
+    ph.add_argument("--depths", type=float, nargs="+", default=DEPTHS_GCM2)
+    ph.add_argument("--seeds", type=int, default=SEEDS)
+    ph.add_argument("--hist0", type=int, default=HIST0)
+    ph.add_argument("--split", type=int, default=THRESH_SPLIT)
+    ph.add_argument("--threads", type=int, default=1)
+    ph.add_argument("--dry-run", action="store_true")
     pe = sub.add_parser("emit")
     pe.add_argument("--out", type=Path, required=True)
     pe.add_argument("--depths", type=float, nargs="+", default=DEPTHS_GCM2)
@@ -929,7 +1119,19 @@ def main(argv=None) -> int:
     pm.add_argument("--out", type=Path, required=True)
     pm.add_argument("--dest", type=Path)
     a = ap.parse_args(argv)
-    if a.cmd == "topup":
+    if a.cmd == "threshold":
+        plan = threshold_plan(sorted(a.depths), NODES_MEV, a.seeds, a.split)
+        for d in sorted(a.depths):
+            lo, hi = threshold_window(d)
+            print(f"  {d:6g} g/cm2 {MATERIAL}: threshold window {lo:7.1f}-{hi:7.1f} MeV")
+        print_plan(plan, {"meta": {"nodes_mev": NODES_MEV}})
+        if a.dry_run:
+            return 0
+        if a.out is None:
+            ap.error("threshold needs --out (or --dry-run)")
+        n = topup_emit(a.out, DEST, plan, a.threads, hist0=a.hist0)
+        print(f"wrote {n} runs to {a.out}")
+    elif a.cmd == "topup":
         K = json.loads(a.base.read_text())
         plan = topup_plan(K, min_share=a.min_share, split=a.split,
                           reseed_depths=a.reseed_depths, reseed_band=tuple(a.reseed_band),

@@ -205,6 +205,10 @@ SPE_SKY_PRESETS = [                             # (value, short name, caption)
     (1.0, "Beamed event", "full fluence on the crew · upper bound"),
 ]
 
+# wall material the SPE depth kernel was transported through (dosimetry._spe_kernel_material)
+_SPE_KERNEL_LABEL = {"aluminium": "Al kernel", "polyethylene": "polyethylene kernel",
+                     "evasuit": "EVA-suit kernel"}
+
 
 def _spe_scenario(event, sky=None) -> "SPEScenario":
     """SPEScenario for a radio value (falls back to the shielded worst case),
@@ -2416,6 +2420,7 @@ def _spe_analysis_body(a, job):
         _kv("Event spectrum", a.spectrum_label or a.spectrum),
         _kv("Event arrival", a.sky_label),
         _kv("Kernel depth", f"{a.kernel_wall_gcm2:.1f} g/cm²"
+            f" ({_SPE_KERNEL_LABEL.get(getattr(a, 'kernel_material', 'aluminium'), 'Al kernel')})"
             if a.kernel_wall_gcm2 is not None else "n/a"),
         _kv("Scenario", a.scenario_name + calib_note),
         _kv("Method", "response-kernel fold (variance-reduced)"),

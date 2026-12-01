@@ -1519,9 +1519,33 @@ def _load_spe_kernel() -> dict:
         return json.load(fh)
 
 
-@functools.lru_cache(maxsize=1)
-def _load_spe_depth_kernel() -> dict:
-    with open(_SPE_DEPTH_KERNEL_PATH) as fh:
+# Per-material SPE depth kernels (paper/spe_depth_kernel.py --material, run by
+# paper/run_spe_material.sh): same shell geometry, phantom, nodes and scorers as the
+# Al kernel, transported through the real wall material. A design whose column is
+# >= SPE_AL_EQUIVALENT_MIN_FRACTION of a kernel's family, and whose areal density is
+# inside that kernel's depth grid, folds on it (calibrated, not indicative). Anything
+# else -- file absent, mixed column, or a wall thicker than the material grid (poly
+# stops at 75 g/cm^2) -- folds on the Al kernel exactly as before.
+_SPE_DEPTH_KERNEL_MATERIAL = {
+    "polyethylene": Path(__file__).with_name("data") / "spe_proton_kernel_depth_poly.json",
+    "evasuit":      Path(__file__).with_name("data") / "spe_proton_kernel_depth_eva.json",
+}
+_SPE_KERNEL_FAMILIES = {"polyethylene": ("polyethylene",), "evasuit": ("evasuit", "lcvg")}
+
+
+def _spe_depth_kernel_path(material: str = "aluminium") -> Path:
+    return (_SPE_DEPTH_KERNEL_PATH if material == "aluminium"
+            else _SPE_DEPTH_KERNEL_MATERIAL[material])
+
+
+def _has_spe_material_kernel(material: str) -> bool:
+    path = _SPE_DEPTH_KERNEL_MATERIAL.get(material)
+    return bool(path and path.exists())
+
+
+@functools.lru_cache(maxsize=None)
+def _load_spe_depth_kernel(material: str = "aluminium") -> dict:
+    with open(_spe_depth_kernel_path(material)) as fh:
         return json.load(fh)
 
 
@@ -1657,10 +1681,43 @@ def _spe_fold_loglog(R: list, S: list, weights: tuple) -> tuple:
     return tot, math.sqrt(sum((cj * sj) ** 2 for cj, sj in zip(c, S)))
 
 
-def spe_kernel_depth_range() -> tuple:
+def spe_kernel_depth_range(material: str = "aluminium") -> tuple:
     """(min, max) areal density [g/cm^2] the depth kernel was transported through."""
-    d = _load_spe_depth_kernel()["meta"]["depths_gcm2"]
+    d = _load_spe_depth_kernel(material)["meta"]["depths_gcm2"]
     return float(min(d)), float(max(d))
+
+
+def _spe_family_fraction(spec, family) -> float:
+    """Fraction of the SPE column (walls + any buried overburden, as
+    _spe_al_equivalent_fraction) made of the materials in `family`."""
+    from .spec import MATERIALS
+    tot = fam = 0.0
+    for w in spec.walls:
+        ad = MATERIALS[w.material]["density"] * w.thickness_cm
+        tot += ad
+        if w.material in family:
+            fam += ad
+    if spec.shape == "buried":
+        ad = MATERIALS["regolith"]["density"] * spec.burial_depth_cm
+        tot += ad
+        if "regolith" in family:
+            fam += ad
+    return fam / tot if tot else 0.0
+
+
+def _spe_kernel_material(spec) -> str:
+    """Which SPE depth kernel the design folds on: a shipped material kernel when the
+    column is >= 80% its family and inside its depth grid, else aluminium."""
+    ad = spec.areal_density_gcm2()
+    for material, family in _SPE_KERNEL_FAMILIES.items():
+        if not _has_spe_material_kernel(material):
+            continue
+        if _spe_family_fraction(spec, family) < SPE_AL_EQUIVALENT_MIN_FRACTION:
+            continue
+        lo, hi = spe_kernel_depth_range(material)
+        if lo <= ad <= hi:
+            return material
+    return "aluminium"
 
 
 def _spe_al_equivalent_fraction(spec) -> float:
@@ -1695,12 +1752,13 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     A wall outside the kernel grid (above 200 g/cm^2) is folded at the nearest grid
     depth for reference only (in_grid False -> assess_spe marks it NOT ASSESSED; the
     clamped number OVERSTATES the dose of the thicker wall)."""
-    K = _load_spe_depth_kernel()
+    material = _spe_kernel_material(spec)
+    K = _load_spe_depth_kernel(material)
     ms = _load_make_source()
     nodes = tuple(K["meta"]["nodes_mev"])
     model, r0, e0 = _spe_model(scenario)
     sky = float(getattr(scenario, "sky_fraction", SPE_SKY_ISOTROPIC))
-    lo, hi = spe_kernel_depth_range()
+    lo, hi = spe_kernel_depth_range(material)
     ad = spec.areal_density_gcm2()
     depth = min(max(ad, lo), hi)
     point = _spe_depth_point(K, depth)
@@ -1720,7 +1778,8 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
             "spectrum_label": ms.spe_spectrum_label(scenario.event, model, r0, e0),
             "anchor_cm2": ms.spe_integral_fluence(scenario.event, model),
             "areal_gcm2": ad, "depth_gcm2": depth, "in_grid": lo <= ad <= hi,
-            "kernel_path": _SPE_DEPTH_KERNEL_PATH}
+            "kernel_material": material, "kernel_max_gcm2": hi,
+            "kernel_path": _spe_depth_kernel_path(material)}
 
 
 def fold_spe_onewall(scenario: SPEScenario, spec) -> dict:
@@ -1757,13 +1816,16 @@ def _spe_kernel_calibrated(spec) -> bool:
     (0-200 g/cm^2 of Al-shell transport). Thicker walls are NOT ASSESSED: the fold
     would have to extrapolate in depth. Material is flagged separately
     (_spe_material_indicative), it does not withhold the verdict."""
-    lo, hi = spe_kernel_depth_range()
+    lo, hi = spe_kernel_depth_range(_spe_kernel_material(spec))
     return lo <= spec.areal_density_gcm2() <= hi
 
 
 def _spe_material_indicative(spec) -> bool:
-    """True when less than 80% of the column is Al-equivalent (SPE_AL_EQUIVALENT):
-    the fold still runs on the Al kernel, but the number is indicative (amber)."""
+    """True when the design folds on the Al kernel although less than 80% of its
+    column is Al-equivalent (SPE_AL_EQUIVALENT): indicative (amber). A design folded
+    on its own material kernel (_spe_kernel_material) is never indicative."""
+    if _spe_kernel_material(spec) != "aluminium":
+        return False
     return _spe_al_equivalent_fraction(spec) < SPE_AL_EQUIVALENT_MIN_FRACTION
 
 
@@ -1799,6 +1861,7 @@ class SPEAssessment:
     kernel_max_gcm2: Optional[float] = None   # thickest depth in the kernel grid
     sky_fraction: float = 0.5                 # 0.5 isotropic / 1.0 beamed upper bound
     material_indicative: bool = False         # <80% of the column Al-equivalent
+    kernel_material: str = "aluminium"        # wall material the SPE kernel used
     spectrum: str = "k2021"                   # "k2021" (shipped) | "king" (legacy)
     spectrum_label: str = ""                  # human-readable spectrum provenance
     # Quoted K2021 fit accuracy for the event (max over its GLEs), as a
@@ -1939,7 +2002,8 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         skin_rel_err=(sd_sem / sd) if sd else None,
         areal_gcm2=fold["areal_gcm2"],
         kernel_wall_gcm2=fold["depth_gcm2"],
-        kernel_max_gcm2=spe_kernel_depth_range()[1],
+        kernel_max_gcm2=fold["kernel_max_gcm2"],
+        kernel_material=fold["kernel_material"],
         sky_fraction=fold["sky_fraction"],
         material_indicative=_spe_material_indicative(spec),
         spectrum=fold["spectrum"],
