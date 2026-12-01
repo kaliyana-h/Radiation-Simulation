@@ -540,6 +540,12 @@ def _cross_arch(spec: HabitatSpec, dose=None) -> go.Figure:
     return fig
 
 
+def _overlay_num(v):
+    """Whole numbers for habitat mSv/yr; 3 significant figures for small rates
+    (the EVA suit's mSv/h would otherwise print as 0)."""
+    return f"{v:,.0f}" if abs(v) >= 10 else f"{v:.3g}"
+
+
 def _add_scorers(fig, spec, dose, cz, pr, lining_r, label_x, lining_y=None):
     """Draw the two things the simulation ACTUALLY scores -- the inner-wall lining
     and the central crew phantom -- and label them with real dose when a finished
@@ -559,7 +565,7 @@ def _add_scorers(fig, spec, dose, cz, pr, lining_r, label_x, lining_y=None):
                   fillcolor="#6fb3ff", line=dict(color="#cfe8ff", width=1))
     ptxt = "crew phantom"
     if phan_v is not None:
-        ptxt += f"<br><b>{phan_v:,.0f}</b> {unit}"
+        ptxt += f"<br><b>{_overlay_num(phan_v)}</b> {unit}"
     fig.add_annotation(x=pr * 0.7, y=cz + pr * 0.7, text=ptxt,
                        showarrow=True, arrowhead=0, arrowsize=1, arrowwidth=1,
                        arrowcolor="#cfe8ff", ax=48, ay=-34,
@@ -572,7 +578,7 @@ def _add_scorers(fig, spec, dose, cz, pr, lining_r, label_x, lining_y=None):
     ly = lining_r if lining_y is None else lining_y
     stxt = "inner-wall lining (skin)"
     if skin_v is not None:
-        stxt += f"<br><b>{skin_v:,.0f}</b> {unit}"
+        stxt += f"<br><b>{_overlay_num(skin_v)}</b> {unit}"
     fig.add_annotation(x=label_x, y=ly * 0.78 if lining_y is None else ly,
                        text=stxt, showarrow=True, arrowhead=0, arrowwidth=1,
                        arrowcolor="#ffd479", ax=30, ay=-26,
@@ -1321,9 +1327,13 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
         title = f"Shielding Cross-section — {SHAPE_LABELS[spec.shape]}"
 
     stack = " + ".join(f"{w.thickness_cm * 10:g} mm {w.material}" for w in spec.walls)
-    subtitle = (f"Radiation protection score · {SHAPE_LABELS[spec.shape]} "
-                f"| {stack} · φ={int(round(float(phi)))} MV · "
-                f"{SCORING_MISSION_DAYS}-day lunar mission")
+    if _is_suit(spec):
+        subtitle = (f"EVA suit dose rate · {stack} · φ={int(round(float(phi)))} MV "
+                    "· scored per hour suited")
+    else:
+        subtitle = (f"Radiation protection score · {SHAPE_LABELS[spec.shape]} "
+                    f"| {stack} · φ={int(round(float(phi)))} MV · "
+                    f"{SCORING_MISSION_DAYS}-day lunar mission")
 
     params = [
         _kv("Inner radius", f"{spec.inner_radius_cm / 100:.2f} m"),
@@ -1342,7 +1352,8 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
         params.append(_kv("Outer radius", f"{spec.outer_radius_cm / 100:.2f} m"))
     params += [
         _kv("Shell mass", f"{spec.shell_mass_kg() / 1000:.1f} t"),
-        _kv("Mission", f"{SCORING_MISSION_DAYS} days"),
+        _kv("Mission", "rate per hour suited" if _is_suit(spec)
+            else f"{SCORING_MISSION_DAYS} days"),
     ]
     return fig, title, subtitle, params, r_label, _eva_warning(spec)
 
@@ -1620,12 +1631,14 @@ def _poll(_n, jid):
             head = a_skin if a_skin is not None else a
             g1_overlay_skin, g1_phantom = head.annual_msv, a
 
+        g1_title = ("Gate 1 · Chronic GCR field (rate while suited)"
+                    if _is_suit(job.spec) else "Gate 1 · Chronic GCR field (annual)")
         metrics = [_envelope_note(),
-                   _gate_header("Gate 1 · Chronic GCR field (annual)"),
+                   _gate_header(g1_title),
                    *g1_metrics,
                    _gate_header("Gate 2 · Solar particle event (acute)"),
                    *_spe_metric_cards(a_spe, job)]
-        analysis = [_gate_header("Gate 1 · Chronic GCR field (annual)"),
+        analysis = [_gate_header(g1_title),
                     *g1_analysis,
                     _gate_header("Gate 2 · Solar particle event (acute)"),
                     *_spe_analysis_body(a_spe, job)]
@@ -1635,6 +1648,9 @@ def _poll(_n, jid):
         overlay = {"sig": _spec_sig(job.spec), "skin": g1_overlay_skin,
                    "phantom": g1_phantom.annual_msv if g1_phantom else None,
                    "unit": "mSv/yr", "scenario": "GCR annual"}
+        if a_tw is not None and _is_suit(job.spec):
+            overlay.update(skin=_per_hour_msv(a_tw), unit="mSv/h",
+                           scenario="GCR rate while suited")
         return (bar, status, metrics, analysis, True, report, overlay)
 
     # --- acute SPE branch: a single event dose vs the 30-day limit ----------
@@ -1665,9 +1681,13 @@ def _poll(_n, jid):
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec)
             report = _report_text(job, gcr=(None, a_tw, None), thinwall=calibrated)
-            overlay = {"sig": _spec_sig(job.spec), "skin": a_tw.annual_msv,
-                       "phantom": None, "unit": "mSv/yr",
-                       "scenario": "GCR annual (thin-wall)"}
+            overlay = ({"sig": _spec_sig(job.spec), "skin": _per_hour_msv(a_tw),
+                        "phantom": None, "unit": "mSv/h",
+                        "scenario": "GCR rate while suited"}
+                       if _is_suit(job.spec) else
+                       {"sig": _spec_sig(job.spec), "skin": a_tw.annual_msv,
+                        "phantom": None, "unit": "mSv/yr",
+                        "scenario": "GCR annual (thin-wall)"})
             return (bar, status, _thinwall_metric_cards(a_tw, job, calibrated),
                     _thinwall_analysis_body(a_tw, job, calibrated), True, report, overlay)
 
@@ -2061,8 +2081,8 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
                         f"{cmp_nasa.annual_msv:.1f} mSv/year"))
     rows += [
         _kv("Crew-phantom dose (point, diagnostic)", phantom_pt),
-        _kv("Absorbed dose rate", f"{s['dose_rate_uGy_per_day']:.3f} µGy/day"),
-        _kv("Dose-equivalent rate (H = Q·D)", f"{aeq.equiv_rate_msv_day * 1000:.2f} µSv/day"),
+        _kv("Absorbed dose rate", f"{s['dose_rate_uGy_per_day'] / 1000:.4f} mGy/day"),
+        _kv("Dose-equivalent rate (H = Q·D)", f"{aeq.equiv_rate_msv_day:.3f} mSv/day"),
         _kv("Dose equivalent (mission)", f"{seq['mission_mSv']:.1f} mSv "
             f"over {int(seq['mission_days'])} days"),
         _kv("Fraction of career limit", f"{seq['fraction_of_limit'] * 100:.1f} %"),
@@ -2155,7 +2175,118 @@ def _thinwall_note(calibrated):
             "proxy is expected to overstate the dose by a few to ~20%.")
 
 
+# The EVA-suit preset is judged as a RATE, not a habitat-year: nobody wears a suit
+# 24 h/day for a year, so the annual figure would mislead. Headline = mSv/h (kept
+# in mSv like every habitat number and limit, 3 sig figs since it is small); the
+# per-EVA figures are plain rate × duration (no occupancy model, no extra physics).
+EVA_DURATIONS_H = (4, 6, 8)
+
+
+def _is_suit(spec):
+    return any(w.material in SUIT_MATERIALS for w in spec.walls)
+
+
+def _per_hour_msv(a):
+    """Organ-weighted effective dose rate in mSv/h (from the folded mSv/day)."""
+    return a.equiv_rate_msv_day / 24.0
+
+
+def _per_eva_text(a, sep=" · "):
+    r = _per_hour_msv(a)
+    return sep.join(f"{h} h ≈ {r * h:.2f} mSv" for h in EVA_DURATIONS_H)
+
+
+def _continuous_text(a):
+    """The annual number, explicitly labelled as a continuous-wear reference only."""
+    frac = a.annual_msv / DOSE_LIMITS_MSV["career"] * 100
+    return (f"{a.annual_msv:.0f} mSv/yr if worn 24 h a day for a year "
+            f"({frac:.0f}% of the {DOSE_LIMITS_MSV['career']:.0f} mSv career limit) "
+            "— reference only, not an EVA plan")
+
+
+def _suit_score_card(a, rel_txt, context=None, size_note=None):
+    """Headline for the EVA-suit preset: the effective dose RATE while suited."""
+    style = dict(CARD)
+    style.update({"borderLeft": f"4px solid {METRIC}", "background": "#161d27",
+                  "padding": "18px"})
+    children = [
+        html.Div("EVA SUIT DOSE RATE", style={
+            "color": MUTED, "fontSize": "11px", "letterSpacing": "0.8px",
+            "fontWeight": 700, "marginBottom": "8px"}),
+        html.Div(style={"display": "flex", "alignItems": "baseline", "gap": "8px"},
+                 children=[
+            html.Span(f"{_per_hour_msv(a):.3g}", style={
+                "color": INK, "fontSize": "42px", "fontWeight": 900,
+                "lineHeight": "1"}),
+            html.Span(f"mSv/h{rel_txt}", style={"color": INK, "fontSize": "14px"})]),
+        html.Div(f"effective dose rate while suited (organ-weighted; "
+                 f"≈ {_per_hour_msv(a) * 1000:.0f} µSv/h) · ICRP-60 Q(L) "
+                 "· thin-wall phantom-matched · GCR only", style={
+            "color": MUTED, "fontSize": "11px", "marginTop": "6px"}),
+        html.Div("Per EVA: " + _per_eva_text(a), style={
+            "color": INK, "fontSize": "13px", "fontWeight": 600,
+            "marginTop": "10px"}),
+    ]
+    strip = _context_strip(context)
+    if strip is not None:
+        children.append(strip)
+    children.append(html.Div(_continuous_text(a), style={
+        "color": MUTED, "fontSize": "11px", "marginTop": "8px",
+        "lineHeight": "1.35"}))
+    if size_note:
+        note_colour, note_text = size_note
+        children.append(html.Div("⚠ " + note_text, style={
+            "color": note_colour, "fontSize": "11px", "fontWeight": 600,
+            "marginTop": "8px", "lineHeight": "1.35"}))
+    return html.Div(style=style, children=children)
+
+
+def _suit_metric_cards(a, job, calibrated):
+    size_note = None if calibrated else _thinwall_note(calibrated)
+    ad = job.spec.areal_density_gcm2()
+    return [
+        _suit_score_card(a, _pm(a.rel_err),
+                         context=headline_flags(ad, "kernel", a.quality_factor),
+                         size_note=size_note),
+        metric_card("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.3g} mGy/h",
+                    f"= {a.dose_rate_ugy_day / 1000:.3f} mGy/day"),
+        metric_card("Dose per 8-h EVA", f"{_per_hour_msv(a) * 8:.2f} mSv",
+                    f"= {a.equiv_rate_msv_day:.3f} mSv per suited day (24 h)"),
+        metric_card("Method", "kernel fold (phantom-matched)",
+                    f"suit laminate {ad:.2f} g/cm² — direct-transmission regime"),
+    ]
+
+
+def _suit_analysis_body(a, job, calibrated):
+    calib_note = ("" if calibrated else
+                  "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
+    return [
+        _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
+            f"{_per_hour_msv(a):.4f} mSv/h{_pm(a.rel_err)}"),
+        *[_kv(f"Per {h}-h EVA", f"{_per_hour_msv(a) * h:.3f} mSv")
+          for h in EVA_DURATIONS_H],
+        _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.4f} mGy/h"),
+        _kv("Effective dose rate (per day suited)",
+            f"{a.equiv_rate_msv_day:.3f} mSv/day"),
+        _kv("Quality factor (mean, LET-weighted)", f"{a.quality_factor:.2f}"),
+        _kv("Continuous-wear reference", _continuous_text(a)),
+        _kv("Suit areal density", f"{job.spec.areal_density_gcm2():.2f} g/cm²"),
+        _kv("GCR flux used (free-field)", f"{a.real_flux_cm2_s:.2f} /cm²/s"),
+        _kv("Method", "phantom-matched kernel fold" + calib_note),
+        *_species_breakdown(a),
+        html.Div("The suit is scored as a dose RATE: time on EVA is a mission-"
+                 "planning choice, so multiply the hourly rate by your EVA hours. "
+                 "GCR only — a solar particle event is a separate per-event dose "
+                 "(Solar event scenario) and is never added to this rate. The habitat "
+                 "designs are scored separately, as an annual dose.",
+                 style={"color": MUTED, "fontSize": "10px",
+                        "marginTop": "12px", "fontStyle": "italic"}),
+    ]
+
+
 def _thinwall_metric_cards(a, job, calibrated):
+    if _is_suit(job.spec):
+        return _suit_metric_cards(a, job, calibrated)
     rel_txt = _pm(a.rel_err)
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
@@ -2181,6 +2312,8 @@ def _thinwall_metric_cards(a, job, calibrated):
 
 
 def _thinwall_analysis_body(a, job, calibrated):
+    if _is_suit(job.spec):
+        return _suit_analysis_body(a, job, calibrated)
     s = a.summary("career")
     calib_note = ("" if calibrated else
                   "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
@@ -2188,8 +2321,8 @@ def _thinwall_analysis_body(a, job, calibrated):
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_pm(a.rel_err)}"),
         _kv("Verdict (career limit)", s["verdict"]),
-        _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day:.3f} µGy/day"),
-        _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day * 1000:.2f} µSv/day"),
+        _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 1000:.4f} mGy/day"),
+        _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day:.3f} mSv/day"),
         _kv("Effective dose (mission)", f"{s['mission_mSv']:.1f} mSv "
             f"over {int(s['mission_days'])} days"),
         _kv("Fraction of career limit", f"{s['fraction_of_limit'] * 100:.1f} %"),
@@ -2351,6 +2484,34 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
         head = a_skin if a_skin is not None else a
         cmp_nasa = a_skin_nasa if (a_skin is not None and a_skin_nasa is not None) else None
         head_qf = "ICRP-60 Q(L)"
+        s = head.summary("career")
+        if _is_suit(spec) and thinwall is not None:
+            L += ["## Gate 1 — chronic GCR field (rate while suited)" if combined
+                  else "## Scenario — chronic GCR field (rate while suited)",
+                  f"- Solar modulation: {_phi_caption(job.tier.phi_mv)}",
+                  f"- **EVA suit dose rate (organ-weighted, ICRP-60 Q(L)): "
+                  f"{_per_hour_msv(head):.4f} mSv/h{_pm(head.rel_err)}** "
+                  f"(≈ {_per_hour_msv(head) * 1000:.0f} µSv/h)",
+                  "- Per EVA: " + _per_eva_text(head),
+                  f"- Absorbed dose rate: {head.dose_rate_ugy_day / 24000:.4f} mGy/h",
+                  f"- Mean quality factor: {head.quality_factor:.2f}",
+                  f"- Continuous-wear reference: {_continuous_text(head)}",
+                  "- Scored as a rate: multiply by planned EVA hours. GCR only; "
+                  "the habitat is assessed separately."]
+            if head.provenance:
+                L.append(f"- Provenance: `{provenance_str(head.provenance)}`")
+            L += ["- Regime: thin-wall phantom-matched fold (suit laminate)"
+                  + ("" if thinwall else
+                     "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only"),
+                  f"- Statistics: {job.result.n_batches} batches, "
+                  f"{job.result.total_primaries:,} primaries, "
+                  f"{job.result.wall_seconds:.0f}s", ""]
+            gcr = None          # suit block done; skip the habitat-year block below
+    if gcr is not None:
+        a, a_skin, *rest = gcr
+        a_skin_nasa = rest[0] if rest else None
+        head = a_skin if a_skin is not None else a
+        cmp_nasa = a_skin_nasa if (a_skin is not None and a_skin_nasa is not None) else None
         s = head.summary("career")
         L += ["## Gate 1 — chronic GCR field (annual)" if combined
               else "## Scenario — chronic GCR field (annual)",
