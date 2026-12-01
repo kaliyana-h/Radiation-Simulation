@@ -2159,30 +2159,8 @@ def _thinwall_metric_cards(a, job, calibrated):
     rel_txt = _pm(a.rel_err)
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
-    # For an uncalibrated wall the amber "indicative" caveat rides here; for a
-    # suit-calibrated EVA design the green "suit-calibrated" note lives here too
-    # (moved off the always-visible design screen -- see _eva_warning).
-    is_suit = any(w.material in SUIT_MATERIALS for w in job.spec.walls)
-    is_poly = any(w.material == "polyethylene" for w in job.spec.walls)
-    if not calibrated:
-        size_note = _thinwall_note(calibrated)
-    elif is_suit:
-        size_note = ("#3fb950",
-                     "EVA / spacesuit — suit-calibrated: GCR dose folds against a "
-                     "thin-wall kernel measured through the EVA pressure-garment "
-                     "laminate itself (validated against the aluminium kernel to "
-                     "0.9–1.25× in this regime), so this is a calibrated suit dose, "
-                     "not a proxy. Heavy-ion partials remain Monte-Carlo-limited at "
-                     "the tail.")
-    elif is_poly:
-        size_note = ("#3fb950",
-                     "Polyethylene — material-calibrated: GCR dose folds against a "
-                     "thin-wall kernel measured through polyethylene (CH₂) itself, "
-                     "not the aluminium proxy, so the hydrogen-rich shielding is "
-                     "scored directly on its own areal grid. Heavy-ion partials "
-                     "remain Monte-Carlo-limited at the tail.")
-    else:
-        size_note = None
+    # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
+    size_note = None if calibrated else _thinwall_note(calibrated)
     return ([banner] if banner else []) + [
         _score_card(a.annual_msv, rel_txt, a,
                     qf_label="ICRP-60 Q(L) · thin-wall phantom-matched",
@@ -2266,14 +2244,6 @@ def _spe_score_card(a):
                  "1500 mSv 30-day skin limit"
                  if a.skin_msv is not None else "",
                  style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
-        html.Div(f"Event arrival: {a.sky_label}",
-                 style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
-        html.Div("Indicative: the wall is mostly hydrogen-rich or high-Z material, "
-                 "folded on the aluminium SPE kernel. The material scaling is "
-                 "approximate (for polyethylene the aluminium proxy is expected to "
-                 "overstate the dose).",
-                 style={"color": "#d29922", "fontSize": "11px", "marginTop": "6px"})
-        if a.material_indicative else "",
     ])
 
 
