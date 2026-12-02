@@ -122,6 +122,61 @@ class EvaRoundTrip(unittest.TestCase):
                 sdk.collect(base, td / "x.json")
 
 
+class PolyAddDepths(unittest.TestCase):
+    """adddepths: a new depth inside the grid is measured (base + threshold nodes)
+    and merged as a full point; existing depths keep their own measurements."""
+
+    def tearDown(self):
+        sdk.set_material("aluminium")
+
+    def test_add_depth_round_trip(self):
+        sdk.set_material("polyethylene")
+        self.assertEqual(sdk.MATERIAL_SETUP["polyethylene"]["add_depths"], [0.5, 1.0])
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.redirect_stdout(io.StringIO()):
+            td = Path(td)
+            base, add, dest = td / "base", td / "add", td / "k.json"
+            sdk.emit(base, depths=[0.0, 2.0], seeds=2)
+            _fake_outputs(base, json.loads((base / "manifest.json").read_text()))
+            K0 = sdk.collect(base, dest)
+            for bad in ([2.0], [5.0]):                    # existing / outside grid
+                with self.assertRaises(SystemExit):
+                    sdk.adddepths_plan(K0, bad, seeds=2)
+            plan = sdk.adddepths_plan(K0, [1.0], seeds=2)
+            es = [e for e, _, _ in plan[1.0]]
+            self.assertTrue(set(sdk.NODES_MEV) <= set(es))
+            self.assertGreater(len(es), len(sdk.NODES_MEV))          # threshold nodes
+            sdk.topup_emit(add, dest, plan, new_depths=plan)
+            man = json.loads((add / "manifest.json").read_text())
+            self.assertEqual(man["new_depths"], [1.0])
+            _fake_outputs(add, man)
+            M = sdk.topup_merge(dest, add, dest)
+            self.assertEqual(M["meta"]["depths_gcm2"], [0.0, 1.0, 2.0])
+            self.assertEqual([p["wall_gcm2"] for p in M["H"]["points"]], [0.0, 1.0, 2.0])
+            p1 = M["H"]["points"][1]
+            self.assertEqual(p1["added_by"], str(add))
+            self.assertEqual(p1["phi_ff_cm2"], sdk.phi_ff(1.0))
+            self.assertEqual(len(p1["R"]["skin"]["D"]), len(M["meta"]["nodes_mev"]))
+            self.assertEqual(p1["filled_mev"], [])        # it measured the whole union
+            # base depths keep their measured values, new nodes filled in E only
+            p0 = M["H"]["points"][0]
+            self.assertEqual(sorted(p0["filled_mev"]), sorted(set(es) - set(sdk.NODES_MEV)))
+            j = M["meta"]["nodes_mev"].index(sdk.NODES_MEV[3])
+            self.assertEqual(p0["R"]["skin"]["D"][j],
+                             K0["H"]["points"][0]["R"]["skin"]["D"][3])
+            # merging the same batch again refuses (depth now exists)
+            with self.assertRaises(SystemExit):
+                sdk.topup_merge(dest, add, dest)
+            # a plain top-up at a depth the kernel lacks still refuses
+            plain = td / "plain"
+            sdk.topup_emit(plain, dest, {5.0: [(30.0, 1, 2)]})
+            _fake_outputs(plain, json.loads((plain / "manifest.json").read_text()))
+            with self.assertRaises(SystemExit):
+                sdk.topup_merge(dest, plain, dest)
+            # the dosimetry depth interpolation now uses the measured point at 1.0
+            self.assertEqual(dosimetry._spe_depth_point(M, 1.0)["R"], p1["R"])
+
+
 def _scaled_kernel(material, max_depth, scale):
     """The shipped Al kernel relabelled as `material`, cut at max_depth, R x scale."""
     K = copy.deepcopy(dosimetry._load_spe_depth_kernel("aluminium"))
@@ -212,6 +267,16 @@ class Dispatch(unittest.TestCase):
             a = dosimetry.assess_spe(_FakeRun(spec), self.scn)
             self.assertEqual(a.kernel_material, "evasuit")
             self.assertFalse(a.material_indicative)
+
+    def test_wall_less_stub_uses_al(self):
+        # a bare areal-density stand-in (no wall list) must not crash the dispatch
+        class Stub:
+            shape = "dome"
+
+            def areal_density_gcm2(self):
+                return 1.0
+        with self._patched():
+            self.assertEqual(dosimetry._spe_kernel_material(Stub()), "aluminium")
 
     def test_default_loader_still_al(self):
         K = dosimetry._load_spe_depth_kernel()

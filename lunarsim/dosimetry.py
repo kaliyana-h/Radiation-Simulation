@@ -1707,7 +1707,10 @@ def _spe_family_fraction(spec, family) -> float:
 
 def _spe_kernel_material(spec) -> str:
     """Which SPE depth kernel the design folds on: a shipped material kernel when the
-    column is >= 80% its family and inside its depth grid, else aluminium."""
+    column is >= 80% its family and inside its depth grid, else aluminium. A spec
+    with no wall list (bare areal-density stand-in) has no material: aluminium."""
+    if not getattr(spec, "walls", None):
+        return "aluminium"
     ad = spec.areal_density_gcm2()
     for material, family in _SPE_KERNEL_FAMILIES.items():
         if not _has_spe_material_kernel(material):

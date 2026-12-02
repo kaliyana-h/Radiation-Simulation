@@ -70,6 +70,9 @@ the report adds material/Al ratios at equal g/cm2 (bare point must be ~1). A
 ranges used only for node placement) is emitted with the base batch so fewer top-up
 passes are needed. The whole sequence is paper/run_spe_material.sh:
   bash paper/run_spe_material.sh evasuit 2>&1 | tee runs/spe_eva.log
+`adddepths` measures extra depths INSIDE an existing grid (base nodes + that depth's
+threshold nodes) and merges like a top-up; the material's "add_depths" are its
+default and run_spe_material.sh runs them (poly 0.5, 1 g/cm2).
 Promote with git mv to spe_proton_kernel_depth_{poly,eva}.json; dosimetry then folds
 >=80%-family designs inside the grid on it (no amber), everything else on Al.
 """
@@ -114,9 +117,14 @@ WORLD_HALF_CM = config.BEAM_RADIUS_CM + 50.0
 # when present). Depth grids stop where the geometry allows (R_out < source sphere,
 # spot inside the world): polyethylene 75 g/cm2 is R_out 94.8 cm, spot 130 cm.
 # The suit grid brackets the 0.28 g/cm2 two-layer suit (and a doubled suit).
+# "add_depths": measured after the base grid (adddepths subcommand). Poly gained 0.5
+# and 1 g/cm2 on 2026-12-02: the 0-2 interval was interpolated, and nodes with
+# R(2) = 0 fell linearly to zero, so Aug-1972 skin at 1.88 g/cm2 read 2.45x the value
+# at 2.00. Kept separate from "depths" so the finished base batch still matches.
 MATERIAL_SETUP = {
     "aluminium": {"depths": list(DEPTHS_GCM2), "dest": AL_DEST, "shipped": AL_DEST},
     "polyethylene": {"depths": [0.0, 2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 75.0],
+                     "add_depths": [0.5, 1.0],
                      "dest": DATA / "spe_proton_kernel_depth_poly_candidate.json",
                      "shipped": DATA / "spe_proton_kernel_depth_poly.json"},
     "evasuit": {"depths": [0.0, 0.25, 0.5, 1.0, 2.0],
@@ -882,14 +890,37 @@ def topup_plan(K: dict, events=None, min_share: float = TOPUP_MIN_SHARE,
     return plan
 
 
+def adddepths_plan(K: dict, depths, seeds: int = SEEDS, threshold: bool = True,
+                   split: int = THRESH_SPLIT) -> dict:
+    """{wall: [(E, 1, seeds), ...]} measuring NEW depths with the same recipe as every
+    base depth: the 31 base nodes plus that depth's CSDA threshold nodes. Union nodes
+    measured only at other depths are filled in E by topup_merge, as for any depth."""
+    have = {float(p["wall_gcm2"]) for p in K["H"]["points"]}
+    lo, hi = min(have), max(have)
+    plan = {}
+    for d in sorted(float(x) for x in depths):
+        if d in have:
+            raise SystemExit(f"depth {d:g} g/cm2 is already in the kernel")
+        if not lo < d < hi:
+            raise SystemExit(f"depth {d:g} g/cm2 outside the kernel grid {lo:g}-{hi:g}: "
+                             "a new depth must sit between measured depths")
+        nodes = set(NODES_MEV)
+        if threshold:
+            nodes |= {e for e, _, _ in threshold_plan([d], NODES_MEV, seeds, split).get(d, [])}
+        plan[d] = [(e, 1, seeds) for e in sorted(nodes)]
+    return plan
+
+
 def topup_run_name(wall_gcm2: float, energy_mev: float, seed: int) -> str:
     return f"spe_{MATERIAL}_w{wall_gcm2:g}_e{energy_mev:g}_s{seed}"
 
 
 def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
-               hist0: int | None = None) -> int:
+               hist0: int | None = None, new_depths=()) -> int:
     """hist0 given -> the base JSON need not exist yet (threshold batch emitted with
-    the base batch); topup_merge still checks hist0/spot_margin against it."""
+    the base batch); topup_merge still checks hist0/spot_margin against it.
+    new_depths: depths this batch ADDS to the kernel (adddepths); topup_merge only
+    creates a depth that the manifest declares here."""
     K = (json.loads(base.read_text()) if hist0 is None else
          {"meta": {"hist0": hist0, "spot_margin": SPOT_MARGIN}})
     hist0 = K["meta"]["hist0"]
@@ -899,6 +930,7 @@ def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
     runs = out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     man = {"kind": "topup", "base": str(base), "material": MATERIAL, "hist0": hist0,
+           "new_depths": sorted(float(d) for d in new_depths),
            "spot_margin": SPOT_MARGIN, "physics": config.PHYSICS, "threads": threads,
            "points": [{"wall_gcm2": float(w), "beam_spot_cm": spot_cm(w),
                        "histories": histories(w, hist0), "phi_ff_cm2": phi_ff(w, hist0)}
@@ -993,6 +1025,13 @@ def topup_merge(base: Path, out: Path, dest: Path) -> dict:
                        {o: {q: p["Rsem"][o][q][j] for q in QUANTS} for o in organs},
                        nseed[j], ranges[j])
                    for j, e in enumerate(old_nodes) if e not in held}
+    new_depths = set(man.get("new_depths", []))
+    for w in sorted(new_depths):
+        if w in pts:
+            raise SystemExit(f"{out}: adds depth {w:g}, already in {base}")
+        pts[w] = next({k: v for k, v in p.items()} for p in man["points"]
+                      if p["wall_gcm2"] == w)
+        meas[w] = {}
     for (w, e), seeds in sorted(groups.items()):
         if w not in meas:
             raise SystemExit(f"top-up depth {w:g} is not in the base kernel")
@@ -1052,11 +1091,14 @@ def topup_merge(base: Path, out: Path, dest: Path) -> dict:
         base_pt = {k: v for k, v in pts[w].items()
                    if k not in ("R", "Rsem", "filled_mev", "node_seeds", "seed_ranges")}
         measured = [n for n in nseed if n]
+        if w in new_depths:
+            base_pt["added_by"] = str(out)
         points.append({**base_pt, "seeds": min(measured), "R": R, "Rsem": S,
                        "node_seeds": nseed, "seed_ranges": ranges, "filled_mev": filled})
     K["meta"]["nodes_mev"] = union
+    K["meta"]["depths_gcm2"] = sorted(meas)
     K["meta"].setdefault("topups", []).append(
-        {"batch": str(out), "runs": len(man["runs"]),
+        {"batch": str(out), "runs": len(man["runs"]), "new_depths": sorted(new_depths),
          "new_nodes": sorted({e for (w, e) in groups if e not in old_nodes}),
          "provenance": generate._provenance()})
     K["H"]["points"] = points
@@ -1114,6 +1156,16 @@ def main(argv=None) -> int:
     pt.add_argument("--reseed-events", nargs="+")
     pt.add_argument("--threads", type=int, default=1)
     pt.add_argument("--dry-run", action="store_true")
+    pa = sub.add_parser("adddepths", help="measure new depths inside the grid (base "
+                        "nodes + CSDA threshold nodes), merged like a top-up")
+    pa.add_argument("--base", type=Path, default=DEST)
+    pa.add_argument("--out", type=Path)
+    pa.add_argument("--depths", type=float, nargs="+",
+                    help="default: this material's add_depths")
+    pa.add_argument("--seeds", type=int, default=SEEDS)
+    pa.add_argument("--no-threshold", action="store_true")
+    pa.add_argument("--threads", type=int, default=1)
+    pa.add_argument("--dry-run", action="store_true")
     pm = sub.add_parser("merge", help="fold a finished top-up batch into the kernel JSON")
     pm.add_argument("--base", type=Path, default=DEST)
     pm.add_argument("--out", type=Path, required=True)
@@ -1144,6 +1196,24 @@ def main(argv=None) -> int:
             ap.error("topup needs --out (or --dry-run)")
         n = topup_emit(a.out, a.base, plan, a.threads)
         print(f"wrote {n} runs to {a.out}")
+    elif a.cmd == "adddepths":
+        depths = a.depths or MATERIAL_SETUP[MATERIAL].get("add_depths") or []
+        if not depths:
+            ap.error(f"no --depths given and {MATERIAL} has no add_depths")
+        K = json.loads(a.base.read_text())
+        plan = adddepths_plan(K, depths, a.seeds, not a.no_threshold)
+        for d in sorted(plan):
+            es = [e for e, _, _ in plan[d]]
+            print(f"  {d:6g} g/cm2  {len(es)} nodes ({len(NODES_MEV)} base + "
+                  f"{len(es) - len(NODES_MEV)} threshold)  "
+                  f"({sum(n for _, _, n in plan[d])} runs)")
+        print(f"  total {sum(n for d in plan for _, _, n in plan[d])} runs")
+        if a.dry_run:
+            return 0
+        if a.out is None:
+            ap.error("adddepths needs --out (or --dry-run)")
+        n = topup_emit(a.out, a.base, plan, a.threads, new_depths=plan)
+        print(f"wrote {n} runs to {a.out} (new depths {sorted(plan)})")
     elif a.cmd == "merge":
         topup_merge(a.base, a.out, a.dest or a.base)
     elif a.cmd == "emit":

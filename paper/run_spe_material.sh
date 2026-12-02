@@ -16,8 +16,14 @@
 #   1. base batch (31 nodes x depths x 8 seeds) + threshold batch (CSDA-placed
 #      nodes around each depth's range threshold), emitted together;
 #   2. collect base -> candidate JSON, merge threshold batch into it;
+#   2b. polyethylene only: extra depths 0.5, 1 g/cm2 inside the grid (adddepths:
+#      base + threshold nodes), so the 0-2 g/cm2 interval is measured, not
+#      interpolated (added 2026-12-02);
 #   3. up to $PASSES automatic top-up passes (the Al kernel's own node-thinning
 #      check, target-blind), stopping early when the plan is empty;
+#   3b. polyethylene only: variance-targeted Aug-1972 reseed at 35/50/75 g/cm2
+#      (8 more seeds on the nodes carrying half the fold's MC variance; seeds
+#      numbered after the kernel's own, so they pool as independent samples);
 #   4. report (includes material/Al ratios at equal g/cm2; bare point must be ~1).
 #
 # Output is a CANDIDATE (..._candidate.json); promote with git mv once reviewed.
@@ -64,6 +70,13 @@ run_batch "$THR"
 "${K[@]}" collect --out "$BASE" --dest "$CAND"
 "${K[@]}" merge --base "$CAND" --out "$THR" --dest "$CAND"
 
+if [ "$MAT" = polyethylene ]; then
+    ADD=runs/spe_${TAG}_adddepths
+    [ -f "$ADD/manifest.json" ] || "${K[@]}" adddepths --base "$CAND" --out "$ADD"
+    run_batch "$ADD"
+    "${K[@]}" merge --base "$CAND" --out "$ADD" --dest "$CAND"
+fi
+
 for pass in $(seq 1 "$PASSES"); do
     T=runs/spe_${TAG}_topup${pass}
     if [ ! -f "$T/manifest.json" ]; then
@@ -75,6 +88,15 @@ for pass in $(seq 1 "$PASSES"); do
     run_batch "$T"
     "${K[@]}" merge --base "$CAND" --out "$T" --dest "$CAND"
 done
+
+if [ "$MAT" = polyethylene ]; then
+    RS=runs/spe_${TAG}_reseed
+    [ -f "$RS/manifest.json" ] || "${K[@]}" topup --base "$CAND" --out "$RS" \
+        --depths 35 50 75 --reseed-depths 35 50 75 --reseed-var-frac 0.5 \
+        --reseed-seeds 8 --reseed-events aug1972
+    run_batch "$RS"
+    "${K[@]}" merge --base "$CAND" --out "$RS" --dest "$CAND"
+fi
 
 "${K[@]}" report --kernel "$CAND" > "$REPORT"
 echo "candidate kernel: $CAND"
