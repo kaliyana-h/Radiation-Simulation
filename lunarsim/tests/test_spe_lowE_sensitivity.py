@@ -42,6 +42,18 @@ class LowESensitivity(unittest.TestCase):
         self.assertAlmostEqual(lowE.fold("feb1956", "base", 54.0)["deep"], a.bfo_msv,
                                places=9)
 
+    def test_eva_suit_insensitive(self):
+        """Behind the EVA suit the extrapolated 10-15 MeV slice stops in the laminate:
+        every variant moves skin and BFO by <1% (target-blind, kernel-internal)."""
+        z = lowE.suit_walls()[1]
+        self.assertAlmostEqual(z, 0.28, delta=0.01)
+        for ev in lowE.EVENTS:
+            base = lowE.fold(ev, "base", z, lowE.EVA_MATERIAL)
+            for v in lowE.VARIANTS[1:]:
+                r = lowE.fold(ev, v, z, lowE.EVA_MATERIAL)
+                for k in ("skin", "deep"):
+                    self.assertAlmostEqual(r[k] / base[k], 1.0, delta=0.01, msg=(ev, v, k))
+
 
 if __name__ == "__main__":
     unittest.main()
