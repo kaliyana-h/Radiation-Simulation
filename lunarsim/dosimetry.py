@@ -544,6 +544,33 @@ def _file_digest(path: Path) -> str:
         return "missing"
 
 
+def sky_open_fraction(horizon_deg: float = 0.0) -> float:
+    """Open fraction of the 2pi sky under a uniform horizon mask at elevation
+    alpha: Omega_open / 2pi = 1 - sin(alpha). Must equal
+    make_source.open_sky_fraction (tested)."""
+    a = float(horizon_deg or 0.0)
+    if not 0.0 <= a < 90.0:
+        raise ValueError(f"horizon elevation must be in [0, 90) deg, got {a!r}")
+    return 1.0 - math.sin(math.radians(a))
+
+
+def _sky_open(result) -> float:
+    """f_open for a flood RunResult. The masked source keeps the same total
+    histories on the open sky only, and the outer gauge counts every launched
+    primary, so the per-gauge-fluence dose is a per-OPEN-sky-primary estimate:
+    the real rate is that times f_open (primaries per steradian held at the
+    open-plain value). Exactly 1.0 for an unmasked run."""
+    h = getattr(getattr(result, "tier", None), "horizon_deg", 0.0) or 0.0
+    return sky_open_fraction(h) if h else 1.0
+
+
+def horizon_stamp(tier) -> dict:
+    """Provenance extra for a masked run; empty for the open plain (old rows,
+    which carry no horizon= key, are therefore read as 0)."""
+    h = getattr(tier, "horizon_deg", 0.0) or 0.0
+    return {"horizon_deg": float(h)} if h else {}
+
+
 def provenance(model: Optional[GcrModel] = None, engine: str = "",
                **extra) -> dict:
     """Stamp for a result: code version, GCR model, CAL, engine, UTC date. Pure
@@ -834,7 +861,7 @@ def assess(result: RunResult,
 
     real_flux = gcr_scalar_fluence_rate(phi_MV)
     sim_fluence_cm2 = result.fluence_outside * 100.0          # /mm^2 -> /cm^2
-    gc = _gauge_corr(result.spec)
+    gc = _gauge_corr(result.spec) * _sky_open(result)        # horizon mask: f_open
     dose_rate_gy_s = dose_gy * real_flux / sim_fluence_cm2 * OUTER_GAUGE_ANCHOR_CAL * gc
 
     # Prefer the emergent ICRP-60 Q(L) from the matching LET-weighted scorer (H/D)
@@ -942,7 +969,7 @@ def assess_composition(species_results: list,
             continue
         flux_i = gcr_species_fluence_rate(z, a, abundance, phi_MV)
         sim_fluence_cm2 = result.fluence_outside * 100.0      # /mm^2 -> /cm^2
-        gc = _gauge_corr(result.spec)
+        gc = _gauge_corr(result.spec) * _sky_open(result)    # horizon mask: f_open
         rate_i = dose_gy * flux_i / sim_fluence_cm2 * OUTER_GAUGE_ANCHOR_CAL * gc
         relerr_raw = (result.skin_dose_rel_err if skin else result.dose_rel_err)
         # A species with <2 batches has no error estimate. That is UNKNOWN, not
@@ -1038,7 +1065,9 @@ def assess_composition(species_results: list,
            for ch in si_chan},
         si_charged_let_ratios=(tuple(v / let_den for v in let_num)
                                if let_complete and let_num and let_den > 0 else None),
-        provenance=provenance(model, engine="flood"),
+        provenance=provenance(model, engine="flood",
+                              **(horizon_stamp(getattr(species_results[0][1], "tier", None))
+                                 if species_results else {})),
     )
 
 

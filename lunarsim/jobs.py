@@ -31,7 +31,8 @@ from .spec import HabitatSpec
 from .bridge import RunTier, RunResult, QUICK_LOOK, run_design, SPEScenario, SourceBias
 from .dosimetry import (assess_composition, GCR_COMPOSITION, GcrModel,
                         current_model, use_model, provenance,
-                        FLOOD_LIS_FORM, active_composition, _load_make_source)
+                        FLOOD_LIS_FORM, active_composition, _load_make_source,
+                        horizon_stamp)
 
 
 # ----------------------------------------------------------------------
@@ -653,7 +654,8 @@ def run_composition(spec: HabitatSpec, tier: RunTier = QUICK_LOOK,
     if source_bias is not None:
         extra["source_bias_f"] = float(source_bias.fraction)
         extra["source_bias_margin_cm"] = float(source_bias.margin_cm)
-    comp.provenance = provenance(model, engine="flood", **extra)
+    comp.provenance = provenance(model, engine="flood", **extra,
+                                 **horizon_stamp(tier))
     return comp
 
 

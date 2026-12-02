@@ -103,6 +103,10 @@ class RunTier:
     azimuth: int
     histories: int           # per source
     phi_mv: float = 400.0    # solar-minimum modulation (worst case)
+    # GCR horizon mask (deg elevation; 0 = open flat plain, the validated default).
+    # Carried on the tier so the source (make_source --horizon) and the flood
+    # normalisation (dosimetry.sky_open_fraction) can never disagree.
+    horizon_deg: float = 0.0
 
     @property
     def total_primaries(self) -> int:
@@ -480,6 +484,8 @@ def generate_source(run_dir: Path, tier: RunTier,
         tz, rb, f = bias
         cmd += ["--bias-target-z", repr(float(tz)), "--bias-radius", repr(float(rb)),
                 "--bias-fraction", repr(float(f))]
+    if getattr(tier, "horizon_deg", 0.0):
+        cmd += ["--horizon", repr(float(tier.horizon_deg))]
     subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
     return out
 

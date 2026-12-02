@@ -188,6 +188,23 @@ GCR_PERELEMENT = os.environ.get("LUNARSIM_GCR_PERELEMENT", "perelement")
 RING_WEIGHT_SCHEMES = ("equal", "solidangle")
 GCR_RING_WEIGHTS = os.environ.get("LUNARSIM_GCR_RING_WEIGHTS", "solidangle")
 
+# Horizon mask (2026-12-02, opt-in; 0 = flat open plain, the validated default and
+# byte-identical source). Terrain (crater rim, ridge) blocks every sky direction
+# below elevation alpha, i.e. zenith > 90 - alpha. The rings are re-spaced equally
+# in sin^2(theta) over the OPEN cap [0, cos^2 alpha] with the same total histories
+# (solid-angle shares renormalised), so the run is a per-primary estimate on the
+# open sky. The outer gauge counts every launched primary, so the flood
+# normalisation must multiply by the open fraction f_open = Omega_open / 2 pi =
+# 1 - sin(alpha) (dosimetry.sky_open_fraction) -- otherwise the gauge would cancel
+# the mask. Primaries that would come through the rim are taken as fully stopped
+# (km of rock); the rim's own albedo is NOT modelled (slight under-read).
+def open_sky_fraction(horizon_deg=0.0):
+    """Omega_open / 2 pi for a uniform horizon elevation (isotropic sky)."""
+    a = float(horizon_deg)
+    if not 0.0 <= a < 90.0:
+        raise ValueError(f"horizon elevation must be in [0, 90) deg, got {a!r}")
+    return 1.0 - math.sin(math.radians(a))
+
 
 # --------------------------------------------------------------------------
 # Matthiae et al. 2013 (DLR modified-ISO) per-element GCR LIS
@@ -835,14 +852,31 @@ def validate_bias(bias, beam_spot):
     return tz, rb, f
 
 
-def ring_band_shares(rings):
-    """Solid-angle share of each sin²-band [asin√(r/R), asin√((r+1)/R)] of the
-    upper hemisphere: ΔΩ_r / 2π = cos θ_lo - cos θ_hi (sums to 1)."""
-    return [math.sqrt(1.0 - r / rings) - math.sqrt(1.0 - (r + 1) / rings)
-            for r in range(rings)]
+def _open_sin2(horizon_deg=0.0):
+    """sin^2 of the largest open zenith (cos^2 alpha); exactly 1.0 at alpha=0."""
+    open_sky_fraction(horizon_deg)                      # validates the range
+    return 1.0 if horizon_deg == 0 else math.cos(math.radians(horizon_deg)) ** 2
 
 
-def ring_histories(rings, azimuth, histories, scheme="solidangle"):
+def ring_band_shares(rings, horizon_deg=0.0):
+    """Solid-angle share of each sin²-band [asin√(r c/R), asin√((r+1) c/R)] of the
+    open sky, c = cos²(horizon) (c = 1: the full upper hemisphere):
+    ΔΩ_r / Ω_open, normalised to sum to 1."""
+    c = _open_sin2(horizon_deg)
+    raw = [math.sqrt(1.0 - r * c / rings) - math.sqrt(1.0 - (r + 1) * c / rings)
+           for r in range(rings)]
+    if c == 1.0:
+        return raw                                      # unchanged legacy arithmetic
+    tot = sum(raw)
+    return [w / tot for w in raw]
+
+
+def ring_zenith_deg(r, rings, horizon_deg=0.0):
+    """Representative zenith of open-sky band r (sin² area midpoint)."""
+    return math.degrees(math.asin(math.sqrt((r + 0.5) / rings * _open_sin2(horizon_deg))))
+
+
+def ring_histories(rings, azimuth, histories, scheme="solidangle", horizon_deg=0.0):
     """Histories per source, as [ring][azimuth]. "equal" (legacy) = `histories`
     each. "solidangle" (default) = ring r gets share_r of the SAME total
     rings*azimuth*histories, split exactly by largest remainder (first over
@@ -850,6 +884,9 @@ def ring_histories(rings, azimuth, histories, scheme="solidangle"):
     if scheme not in RING_WEIGHT_SCHEMES:
         raise ValueError(f"ring weighting must be one of {RING_WEIGHT_SCHEMES}, got {scheme!r}")
     if scheme == "equal":
+        if horizon_deg:
+            raise ValueError("a horizon mask needs ring_weights='solidangle' "
+                             "(the legacy 'equal' scheme is not an isotropic sky)")
         return [[histories] * azimuth for _ in range(rings)]
 
     def split(total, shares):
@@ -860,13 +897,13 @@ def ring_histories(rings, azimuth, histories, scheme="solidangle"):
             out[i] += 1
         return out
 
-    per_ring = split(rings * azimuth * histories, ring_band_shares(rings))
+    per_ring = split(rings * azimuth * histories, ring_band_shares(rings, horizon_deg))
     return [split(n, [1.0 / azimuth] * azimuth) for n in per_ring]
 
 
 def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
               beam_radius=1400.0, beam_spot=900.0, ion_z=1, ion_a=1,
-              strata=1, stratum=0, bias=None, ring_weights=None):
+              strata=1, stratum=0, bias=None, ring_weights=None, horizon_deg=0.0):
     """GCR hemisphere of parallel-ray discs.
 
     bias=None emits TOPAS "Beam" discs (the validated default, unchanged).
@@ -875,11 +912,14 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
     source's histories start inside the target's shadow circle and every primary
     carries the compensating weight p_true/q (unbiased; see
     ~/topas_extensions/WeightedDiscBeam.cc). The target is a world point on the
-    z axis (the crew phantom centre). Position/size only -- target-blind."""
+    z axis (the crew phantom centre). Position/size only -- target-blind.
+
+    horizon_deg > 0 masks the sky below that elevation (see open_sky_fraction);
+    0 (default) emits the unchanged full-hemisphere source."""
     if bias is not None:
         bias = validate_bias(bias, beam_spot)
     ring_weights = GCR_RING_WEIGHTS if ring_weights is None else ring_weights
-    hist = ring_histories(rings, azimuth, histories, ring_weights)
+    hist = ring_histories(rings, azimuth, histories, ring_weights, horizon_deg)
     energies, weights = gcr_spectrum(phi_MV, z=ion_z, a=ion_a)
     fmt = "{:.6g}"
     strat_note = []
@@ -906,6 +946,10 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
          f"∝ band solid angle = isotropic sky)"
          if ring_weights == "solidangle" else
          "#   RING WEIGHTS: equal (LEGACY pre-2026-11-15: cos(theta)-weighted sky)"),
+        *([f"#   HORIZON MASK: elevation {horizon_deg:g} deg, open sky f_open="
+           f"{open_sky_fraction(horizon_deg):.6g} of 2pi (rings span zenith 0-"
+           f"{90.0 - horizon_deg:g} deg; dosimetry multiplies by f_open)"]
+          if horizon_deg else []),
         "# ==========================================================",
         "",
         "# Beam geometry (self-contained so this file is includeable as-is).",
@@ -918,8 +962,7 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
     idx = 0
     for r in range(rings):
         # representative zenith of band [sqrt(r/R), sqrt((r+1)/R)] in sin^2
-        s2 = (r + 0.5) / rings
-        theta = math.degrees(math.asin(math.sqrt(s2)))
+        theta = ring_zenith_deg(r, rings, horizon_deg)
         for a in range(azimuth):
             phi = a * 360.0 / azimuth
             tag = f"GCR{idx}"
@@ -1088,6 +1131,9 @@ def main():
     p.add_argument("--ring-weights", choices=RING_WEIGHT_SCHEMES, default=None,
                    help="history share per zenith ring (default: $LUNARSIM_GCR_RING_WEIGHTS "
                         "or 'solidangle' = isotropic sky); 'equal' = legacy pre-2026-11-15")
+    p.add_argument("--horizon", type=float, default=0.0,
+                   help="horizon-mask elevation (deg): terrain blocks the sky below it "
+                        "(GCR only; 0 = open flat plain, default)")
     p.add_argument("--standalone", action="store_true", help="emit a full runnable test file")
     p.add_argument("--out", default=None)
     args = p.parse_args()
@@ -1099,7 +1145,7 @@ def main():
                          strata=args.strata, stratum=args.stratum,
                          bias=(None if args.bias_fraction is None else
                                (args.bias_target_z, args.bias_radius, args.bias_fraction)),
-                         ring_weights=args.ring_weights)
+                         ring_weights=args.ring_weights, horizon_deg=args.horizon)
         default_out = "gcr_source.txt"
     else:
         body = spe_block(args.spe_zenith, args.spe_azimuth, args.spe_cone,
