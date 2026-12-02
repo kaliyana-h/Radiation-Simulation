@@ -17,7 +17,7 @@ Protons below 10 MeV are never folded (kernel floor); they stop in <0.2 g/cm2 Al
 and matter only for bare skin, which no habitat design has.
 
 Laptop-only (folds the shipped depth kernel, no TOPAS). Same fold as the GUI:
-dosimetry._spe_depth_point + _spe_fold_loglog, sky fraction 0.5. No CAL; no
+dosimetry._spe_depth_interp + _spe_fold_loglog, sky fraction 0.5. No CAL; no
 external dose enters (target-blind).
 
   .venv/bin/python paper/spe_lowE_sensitivity.py | tee paper/spe_lowE_sensitivity_report.txt
@@ -78,11 +78,12 @@ def fold(event: str, variant: str, wall: float) -> dict:
     """{'skin': mSv, 'deep': mSv} NASA dose-equivalent at `wall` g/cm2 Al, sky 0.5."""
     K = dosimetry._load_spe_depth_kernel()
     nodes = tuple(K["meta"]["nodes_mev"])
-    point = dosimetry._spe_depth_point(K, wall)
     W = weights(event, variant, nodes)
-    return {o: SKY * 1e3 * dosimetry._spe_fold_loglog(point["R"][o]["N"],
-                                                      point["Rsem"][o]["N"], W)[0]
-            for o in ("skin", "deep")}
+    # fold, then interpolate in depth: the GUI fold (dosimetry.fold_spe)
+    return dosimetry._spe_depth_interp(K, wall, lambda point: {
+        o: SKY * 1e3 * dosimetry._spe_fold_loglog(point["R"][o]["N"],
+                                                  point["Rsem"][o]["N"], W)[0]
+        for o in ("skin", "deep")})
 
 
 def run() -> list:

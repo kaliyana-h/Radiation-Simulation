@@ -126,7 +126,9 @@ def compare(sky: float = dosimetry.SPE_SKY_ISOTROPIC) -> list:
         ws, wk = king_weights(ev, nodes), k2021_weights(ev, nodes)
         for d in depths:
             pt = dosimetry._spe_depth_point(K, d)
-            fs, fk = fold(pt, ws, sky), fold(pt, wk, sky)
+            # fold, then interpolate in depth: the GUI fold (dosimetry.fold_spe)
+            fs = dosimetry._spe_depth_interp(K, d, lambda p: fold(p, ws, sky))
+            fk = dosimetry._spe_depth_interp(K, d, lambda p: fold(p, wk, sky))
             row = {"event": ev, "depth_gcm2": d, "sky": sky}
             for sh in SHELLS:
                 for q in ("D", "N"):

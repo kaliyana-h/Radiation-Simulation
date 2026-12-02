@@ -96,11 +96,13 @@ class TestSpeEvent(unittest.TestCase):
                 skin=False)
             self.assertAlmostEqual(beam.bfo_msv, 2 * iso.bfo_msv, places=9)
             self.assertAlmostEqual(beam.skin_msv, 2 * iso.skin_msv, places=9)
-            self.assertEqual(beam.bfo_quality_factor, iso.bfo_quality_factor)
+            self.assertAlmostEqual(beam.bfo_quality_factor, iso.bfo_quality_factor,
+                                   places=12)   # exp/log depth interp: last-bit only
 
     def test_material_indicative_flag(self):
+        # 100 cm poly = 94 g/cm2, beyond the poly SPE kernel grid (75): Al fold, amber
         poly = HabitatSpec(name="p", shape="dome", inner_radius_cm=300.0,
-                           walls=[WallLayer("polyethylene", 50.0)])
+                           walls=[WallLayer("polyethylene", 100.0)])
         reg = HabitatSpec(name="r", shape="dome", inner_radius_cm=300.0,
                           walls=[WallLayer("aluminium", 1.0),
                                  WallLayer("regolith", 50.0)])

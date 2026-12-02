@@ -1631,7 +1631,9 @@ def _spe_depth_point(K: dict, wall: float) -> dict:
     """R/Rsem at areal density `wall`: log-linear in depth between the bracketing
     kernel depths (linear where either end is zero); MC errors of the two depths
     combine in quadrature with the interpolation weights. Raises ValueError outside
-    the kernel grid (mirrors paper/spe_depth_kernel.interp_point)."""
+    the kernel grid (mirrors paper/spe_depth_kernel.interp_point).
+    NOT used for doses between kernel depths: a fold of this per-node blend reads
+    LOW mid-interval; fold_spe uses _spe_depth_interp (fold, then interpolate)."""
     pts = sorted(K["H"]["points"], key=lambda p: p["wall_gcm2"])
     ws = [p["wall_gcm2"] for p in pts]
     if not ws[0] <= wall <= ws[-1]:
@@ -1655,6 +1657,95 @@ def _spe_depth_point(K: dict, wall: float) -> dict:
         out["Rsem"][o] = {q: [math.hypot((1 - t) * x, t * y) for x, y in
                               zip(a["Rsem"][o][q], b["Rsem"][o][q])] for q in a["Rsem"][o]}
     return out
+
+
+def _pchip_eval(xs: list, ys: list, x: float) -> float:
+    """Monotone piecewise-cubic Hermite (Fritsch-Carlson, the scipy PchipInterpolator
+    slopes) through (xs, ys) evaluated at x, xs strictly increasing, x inside."""
+    n = len(xs)
+    if n == 1:
+        return ys[0]
+    h = [xs[i + 1] - xs[i] for i in range(n - 1)]
+    dl = [(ys[i + 1] - ys[i]) / h[i] for i in range(n - 1)]
+    if n == 2:
+        m = [dl[0], dl[0]]
+    else:
+        m = [0.0] * n
+        for i in range(1, n - 1):
+            if dl[i - 1] * dl[i] > 0:
+                w1, w2 = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
+                m[i] = (w1 + w2) / (w1 / dl[i - 1] + w2 / dl[i])
+
+        def end(h0, h1, d0, d1):
+            v = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+            if v * d0 <= 0:
+                return 0.0
+            if d0 * d1 <= 0 and abs(v) > 3 * abs(d0):
+                return 3 * d0
+            return v
+
+        m[0] = end(h[0], h[1], dl[0], dl[1])
+        m[-1] = end(h[-1], h[-2], dl[-1], dl[-2])
+    i = max(k for k in range(n - 1) if xs[k] <= x)
+    t = (x - xs[i]) / h[i]
+    return ((2 * t ** 3 - 3 * t ** 2 + 1) * ys[i] + (t ** 3 - 2 * t ** 2 + t) * h[i] * m[i]
+            + (-2 * t ** 3 + 3 * t ** 2) * ys[i + 1] + (t ** 3 - t ** 2) * h[i] * m[i + 1])
+
+
+def _spe_depth_interp(K: dict, wall: float, fold_fn):
+    """Fold-then-interpolate in depth (2026-12-02; replaces folding a per-node
+    _spe_depth_point blend, which read mid-interval doses up to ~25-50% LOW because
+    the range-threshold edge of R(E) shifts in E with depth and a log blend of two
+    offset edges is too small).
+
+    fold_fn(point) -> nested dict whose leaves are a dose or a (dose, sem) tuple. It is
+    evaluated at the kernel's own depths only; each leaf is then interpolated as a
+    monotone cubic (PCHIP) of ln(dose) vs ln(depth), or vs depth on the [0, first
+    non-zero depth] interval. Leave-one-out on the Al/poly/EVA kernels: predicted/
+    measured 0.99, rms 4% (per-node blend: 0.79-0.91, worst 0.50). The window
+    [i-1, i+2] around the bracketing interval gives the same slopes as the full grid.
+    A leaf that is <= 0 at a used depth falls back to linear in depth. The SEM is the
+    two bracketing depths' relative SEMs combined in quadrature with the linear
+    weights (the previous convention), times the interpolated dose. On a grid depth
+    the fold is exact. Outside the grid -> ValueError."""
+    pts = sorted(K["H"]["points"], key=lambda p: p["wall_gcm2"])
+    ws = [p["wall_gcm2"] for p in pts]
+    if not ws[0] <= wall <= ws[-1]:
+        raise ValueError(f"wall {wall:g} outside SPE kernel grid {ws[0]:g}-{ws[-1]:g} g/cm2")
+    if wall in ws:
+        p = pts[ws.index(wall)]
+        return fold_fn({"R": p["R"], "Rsem": p["Rsem"]})
+    i = next(k for k in range(1, len(ws)) if ws[k] > wall) - 1
+    lo_z = ws[i] == 0.0
+    idx = [k for k in range(max(0, i - 1), min(len(ws), i + 3))
+           if lo_z or ws[k] > 0.0]
+    F = {k: fold_fn({"R": pts[k]["R"], "Rsem": pts[k]["Rsem"]}) for k in idx}
+    t = (wall - ws[i]) / (ws[i + 1] - ws[i])
+    xs = [ws[k] if lo_z else math.log(ws[k]) for k in idx]
+    x = wall if lo_z else math.log(wall)
+
+    def val(leaf):
+        return leaf[0] if isinstance(leaf, tuple) else leaf
+
+    def interp(leaves: dict):
+        v = {k: val(leaves[k]) for k in idx}
+        if all(v[k] > 0 for k in idx):
+            d = math.exp(_pchip_eval(xs, [math.log(v[k]) for k in idx], x))
+        else:
+            d = (1 - t) * v[i] + t * v[i + 1]
+        if not isinstance(leaves[i], tuple):
+            return d
+        ra = leaves[i][1] / v[i] if v[i] else 0.0
+        rb = leaves[i + 1][1] / v[i + 1] if v[i + 1] else 0.0
+        return (d, d * math.hypot((1 - t) * ra, t * rb))
+
+    def walk(nodes: dict):
+        first = nodes[i]
+        if isinstance(first, dict):
+            return {key: walk({k: nodes[k][key] for k in idx}) for key in first}
+        return interp(nodes)
+
+    return walk(F)
 
 
 def _spe_fold_loglog(R: list, S: list, weights: tuple) -> tuple:
@@ -1764,17 +1855,15 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     lo, hi = spe_kernel_depth_range(material)
     ad = spec.areal_density_gcm2()
     depth = min(max(ad, lo), hi)
-    point = _spe_depth_point(K, depth)
     weights = _spe_loglog_weights(scenario.event, r0, e0, nodes, model=model)
 
-    shells = {}
-    for shell, _wT in K["meta"]["organs"]:
-        res = {}
-        for q in ("D", "I", "N"):
-            val, sem = _spe_fold_loglog(point["R"][shell][q], point["Rsem"][shell][q],
-                                        weights)
-            res[q] = (sky * val, sky * sem)
-        shells[shell] = res
+    def fold_point(point):
+        return {shell: {q: tuple(sky * x for x in _spe_fold_loglog(
+                            point["R"][shell][q], point["Rsem"][shell][q], weights))
+                        for q in ("D", "I", "N")}
+                for shell, _wT in K["meta"]["organs"]}
+
+    shells = _spe_depth_interp(K, depth, fold_point)
     folded = sky * sum(w for pts in weights for _t, w in pts)
     return {"shells": shells, "folded_cm2": folded, "r0_MV": r0, "sky_fraction": sky,
             "spectrum": model,

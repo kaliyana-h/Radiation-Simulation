@@ -473,7 +473,9 @@ def bin_fluence(event: str, nodes: list) -> list:
 
 def interp_point(K: dict, wall: float) -> dict:
     """R/Rsem at an arbitrary wall: log-linear in depth between bracketing points
-    (linear where either end is zero). Outside the grid -> ValueError."""
+    (linear where either end is zero). Outside the grid -> ValueError.
+    Off-grid DOSES use dosimetry._spe_depth_interp (fold, then interpolate): a fold
+    of this per-node blend reads low mid-interval (see that docstring)."""
     pts = sorted(K["H"]["points"], key=lambda p: p["wall_gcm2"])
     ws = [p["wall_gcm2"] for p in pts]
     if not ws[0] <= wall <= ws[-1]:
@@ -598,6 +600,7 @@ def vs_aluminium(K: dict, event: str, walls) -> list:
     """Material kernel / shipped Al kernel at the same areal density, log-log fold
     (the production fold). Report only, not a gate. The bare point (0 g/cm2) is the
     same geometry in both, so its ratio must be 1 within MC: a free consistency check."""
+    from lunarsim import dosimetry
     Al = json.loads(AL_DEST.read_text())
     ww = loglog_weights(event, K["meta"]["nodes_mev"])
     wa = loglog_weights(event, Al["meta"]["nodes_mev"])
@@ -608,8 +611,8 @@ def vs_aluminium(K: dict, event: str, walls) -> list:
     for w in walls:
         if w > amax:
             continue
-        m = fold_loglog(interp_point(K, w), ww)
-        a = fold_loglog(interp_point(Al, w), wa)
+        m = dosimetry._spe_depth_interp(K, w, lambda p: fold_loglog(p, ww))
+        a = dosimetry._spe_depth_interp(Al, w, lambda p: fold_loglog(p, wa))
         r = {o: {q: (m[o][q] / a[o][q] if a[o][q] else float("nan")) for q in ("D", "N")}
              for o in ("skin", "deep")}
         rows.append((w, r))
@@ -681,7 +684,7 @@ def report(path: Path | None = None, events=None, walls=None) -> dict:
             vs_aluminium(K, ev, walls)
         old = old_kernel_fold(ev)
         if grid[0] <= 147.5 <= grid[-1]:
-            new = fold(interp_point(K, 147.5), pb)
+            new = dosimetry._spe_depth_interp(K, 147.5, lambda p: fold(p, pb))
             print("  vs legacy one-wall kernel (King spectrum) @147.5 g/cm2 (report only, not a gate):")
             for o, lab in (("skin", "skin"), ("deep", "BFO ")):
                 for q in ("D", "N"):

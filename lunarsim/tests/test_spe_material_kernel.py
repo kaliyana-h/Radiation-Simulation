@@ -231,7 +231,10 @@ class Dispatch(unittest.TestCase):
 
     def test_poly_folds_on_poly_kernel(self):
         spec = _poly(10.0)                               # 9.4 g/cm2
-        al = dosimetry.fold_spe(self.scn, spec)
+        missing = {k: Path(self.td.name) / "nope.json" for k in self.paths}
+        with self._patched(missing):                     # Al baseline even once poly ships
+            al = dosimetry.fold_spe(self.scn, spec)
+        dosimetry._load_spe_depth_kernel.cache_clear()
         with self._patched():
             self.assertEqual(dosimetry._spe_kernel_material(spec), "polyethylene")
             self.assertFalse(dosimetry._spe_material_indicative(spec))

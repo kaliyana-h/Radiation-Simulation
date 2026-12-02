@@ -1092,9 +1092,11 @@ class TestSpeKernelFold(unittest.TestCase):
         self.assertEqual(a.sky_fraction, 0.5)
         self.assertEqual(a.spectrum, "k2021")
         # feb1956 behind 147.5 g/cm^2, depth kernel, sky 0.5, shipped K2021 spectrum
-        # (2026-11-29; legacy King gave BFO N 10.82, skin N 22.47 mSv)
-        self.assertAlmostEqual(a.event_msv, 17.35, delta=0.3)   # headline = BFO
-        self.assertAlmostEqual(a.skin_msv, 33.90, delta=0.5)
+        # (2026-11-29; legacy King gave BFO N 10.82, skin N 22.47 mSv). 2026-12-02
+        # fold-then-interpolate in depth (147.5 is between the 100/150 grid depths):
+        # 17.35 -> 17.55, skin 33.90 -> 34.44 (per-node blend read low)
+        self.assertAlmostEqual(a.event_msv, 17.55, delta=0.3)   # headline = BFO
+        self.assertAlmostEqual(a.skin_msv, 34.44, delta=0.5)
         self.assertGreater(a.skin_msv, a.event_msv)           # skin > BFO (depth)
         self.assertLess(a.fraction_of("nasa_30day"), 0.1)     # far under the limit
 
