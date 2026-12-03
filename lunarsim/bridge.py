@@ -153,6 +153,10 @@ class SPEScenario:
     # free-space omnidirectional event integrals (Koldobskiy et al. 2021,
     # A&A 647, A132), so the sky fraction applies to them directly.
     sky_fraction: float = 0.5
+    # Site horizon (deg elevation; 0 = open flat plain). Applied in the fold by
+    # dosimetry.spe_horizon_factor, not in the MC source (the SPE cone never
+    # reaches below the Sun's 45 deg elevation).
+    horizon_deg: float = 0.0
 
 
 # The physically-worst SPE differs by shielding regime (a genuine physics fork).

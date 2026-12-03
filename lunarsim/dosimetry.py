@@ -564,6 +564,34 @@ def _sky_open(result) -> float:
     return sky_open_fraction(h) if h else 1.0
 
 
+def spe_horizon_factor(scenario, spec) -> tuple:
+    """(factor, mode) the SPE fold multiplies its sky fraction by for a site horizon.
+
+    The depth kernel is a spherical shell, so a dome (slant = areal density at every
+    elevation) loses exactly the masked solid angle: an isotropic event is scaled by
+    f_open = 1 - sin(alpha), as the GCR flood A/B confirmed for domes (2026-12-03).
+    Any other shape keeps factor 1: its low-elevation rays cross more material and
+    carry less of the dose than the shell model assumes (buried150 GCR skin kept 0.77
+    at 20 deg vs f_open 0.66), so crediting f_open would understate the dose. Not
+    crediting the horizon there is conservative and is flagged. A beamed event
+    (sky 1.0) arrives from the Sun, which every scenario places at 45 deg elevation,
+    above any preset horizon. The beamed upper bound is left unmasked, and a Sun
+    below the horizon is also left unmasked, which is conservative.
+    Returns mode "open" | "masked" | "not credited (shape)" | "beamed (Sun above
+    horizon)" | "beamed (Sun below horizon, not masked)"."""
+    a = float(getattr(scenario, "horizon_deg", 0.0) or 0.0)
+    if not a:
+        return 1.0, "open"
+    f = sky_open_fraction(a)
+    if float(getattr(scenario, "sky_fraction", SPE_SKY_ISOTROPIC)) >= SPE_SKY_BEAMED:
+        sun_elev = 90.0 - float(getattr(scenario, "zenith_deg", 45.0))
+        return 1.0, ("beamed (Sun above horizon)" if sun_elev >= a
+                     else "beamed (Sun below horizon, not masked)")
+    if getattr(spec, "shape", None) == "dome":
+        return f, "masked"
+    return 1.0, "not credited (shape)"
+
+
 def horizon_stamp(tier) -> dict:
     """Provenance extra for a masked run; empty for the open plain (old rows,
     which carry no horizon= key, are therefore read as 0)."""
@@ -1469,7 +1497,8 @@ def _gcr_thinwall_calibrated(spec) -> bool:
 
 
 def assess_gcr_thinwall(spec, mission_days: float = 365.0,
-                        phi_MV: float = 400.0) -> Optional[DoseAssessment]:
+                        phi_MV: float = 400.0,
+                        horizon_deg: float = 0.0) -> Optional[DoseAssessment]:
     """Thin-wall phantom-matched effective dose as a DoseAssessment (drops into the
     same GCR display path as the flood assessment).
 
@@ -1477,32 +1506,42 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
     absorbed-dose rate to the wT-weighted effective absorbed rate and its quality
     factor to the emergent E/D_eff, so annual_msv == the ICRP-60 effective dose and
     annual_mgy == the effective absorbed dose. regime='thinwall' marks it for the GUI;
-    neutron_fraction is None (the thin-wall kernel carries no neutron-lineage twin)."""
+    neutron_fraction is None (the thin-wall kernel carries no neutron-lineage twin).
+
+    horizon_deg > 0 scales every rate and flux by f_open = 1 - sin(alpha), an
+    ANALYTIC factor: the kernel was transported under the open sky. Below the ~19
+    g/cm^2 gate the wall attenuation barely depends on slant, so the masked rays
+    carried their solid-angle share of the dose (the flood A/B matched 1 - sin alpha
+    on dome al19/al54, 2026-12-03). It is untested on the kernel itself and the GUI
+    shows it as indicative. Stamped horizon_deg in the provenance."""
     f = fold_gcr_thinwall(spec, phi_MV)
-    D_eff, E = f["D_eff_gy_s"], f["E_sv_s"]
+    h = float(horizon_deg or 0.0)
+    fo = sky_open_fraction(h) if h else 1.0
+    D_eff, E = f["D_eff_gy_s"] * fo, f["E_sv_s"] * fo
     if D_eff <= 0 or E <= 0:
         return None
     contributions = []
     for name, sp in f["per_species"].items():
-        d, e = sp["D_gy_s"], sp["E_sv_s"]
+        d, e = sp["D_gy_s"] * fo, sp["E_sv_s"] * fo
         contributions.append({
             "species": name, "particle": sp["particle"], "group": sp["group"],
-            "flux_cm2_s": sp["flux_cm2_s"], "dose_rate_gy_s": d,
+            "flux_cm2_s": sp["flux_cm2_s"] * fo, "dose_rate_gy_s": d,
             "doseeq_rate_sv_s": e, "quality_factor": (e / d) if d else None,
             "dose_fraction": d / D_eff if D_eff else 0.0, "rel_err": 0.0})
     return DoseAssessment(
-        real_flux_cm2_s=f["flux_cm2_s"],
+        real_flux_cm2_s=f["flux_cm2_s"] * fo,
         sim_fluence_cm2=0.0,
         dose_rate_gy_s=D_eff,
         quality_factor=E / D_eff,
         mission_days=mission_days,
-        rel_err=(f["sem_E_sv_s"] / E) if E else None,
+        rel_err=(f["sem_E_sv_s"] * fo / E) if E else None,
         contributions=contributions,
         neutron_fraction=None,
         regime="thinwall",
         provenance=provenance(f["model"], engine="kernel",
                               kernel=f["kernel_path"].name,
-                              kernel_sha=_file_digest(f["kernel_path"])),
+                              kernel_sha=_file_digest(f["kernel_path"]),
+                              **({"horizon_deg": h} if h else {})),
     )
 
 
@@ -1866,8 +1905,9 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     Returns per-organ-shell {q: (dose_gy, sem_gy)} for q in D (absorbed),
     I (ICRP-60 dose-equivalent) and N (NASA/Cucinotta dose-equivalent) at the design's
     areal density, plus the event fluence folded, the characteristic rigidity and
-    sky fraction used, the depth the fold was evaluated at and whether that depth is
-    inside the kernel grid. No CAL and no gauge: R is per unit free-field fluence,
+    sky fraction used (before the horizon factor, which is returned separately:
+    spe_horizon_factor), the depth the fold was evaluated at and whether that depth
+    is inside the kernel grid. No CAL and no gauge: R is per unit free-field fluence,
     folded against the event's free-space omnidirectional fluence x sky fraction.
     The spectrum is the event's Koldobskiy et al. 2021 Band fit unless the scenario
     selects the legacy King form (_spe_model).
@@ -1880,7 +1920,8 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     ms = _load_make_source()
     nodes = tuple(K["meta"]["nodes_mev"])
     model, r0, e0 = _spe_model(scenario)
-    sky = float(getattr(scenario, "sky_fraction", SPE_SKY_ISOTROPIC))
+    hfac, hmode = spe_horizon_factor(scenario, spec)
+    sky = float(getattr(scenario, "sky_fraction", SPE_SKY_ISOTROPIC)) * hfac
     lo, hi = spe_kernel_depth_range(material)
     ad = spec.areal_density_gcm2()
     depth = min(max(ad, lo), hi)
@@ -1894,7 +1935,9 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
 
     shells = _spe_depth_interp(K, depth, fold_point)
     folded = sky * sum(w for pts in weights for _t, w in pts)
-    return {"shells": shells, "folded_cm2": folded, "r0_MV": r0, "sky_fraction": sky,
+    return {"shells": shells, "folded_cm2": folded, "r0_MV": r0,
+            "sky_fraction": sky / hfac, "horizon_factor": hfac, "horizon_mode": hmode,
+            "horizon_deg": float(getattr(scenario, "horizon_deg", 0.0) or 0.0),
             "spectrum": model,
             "spectrum_label": ms.spe_spectrum_label(scenario.event, model, r0, e0),
             "anchor_cm2": ms.spe_integral_fluence(scenario.event, model),
@@ -1981,6 +2024,9 @@ class SPEAssessment:
     kernel_wall_gcm2: Optional[float] = None  # depth the kernel was evaluated at
     kernel_max_gcm2: Optional[float] = None   # thickest depth in the kernel grid
     sky_fraction: float = 0.5                 # 0.5 isotropic / 1.0 beamed upper bound
+    horizon_deg: float = 0.0                  # site horizon elevation (0 = open plain)
+    horizon_factor: float = 1.0               # multiplies the sky fraction (spe_horizon_factor)
+    horizon_mode: str = "open"
     material_indicative: bool = False         # <80% of the column Al-equivalent
     kernel_material: str = "aluminium"        # wall material the SPE kernel used
     spectrum: str = "k2021"                   # "k2021" (shipped) | "king" (legacy)
@@ -2016,6 +2062,19 @@ class SPEAssessment:
         if self.sky_fraction == 0.5:
             return "isotropic event, Moon blocks 2π (sky fraction 0.5)"
         return f"sky fraction {self.sky_fraction:g}"
+
+    @property
+    def horizon_label(self) -> str:
+        """How the site horizon entered the fold; '' on the open plain."""
+        if not self.horizon_deg:
+            return ""
+        h = f"{self.horizon_deg:g}° horizon"
+        if self.horizon_mode == "masked":
+            return f"{h}: open sky ×{self.horizon_factor:.3f} (1 − sin α, dome)"
+        if self.horizon_mode.startswith("not credited"):
+            return (f"{h}: not credited for this shape (×1, conservative; the "
+                    "shell kernel cannot model the longer low-elevation paths)")
+        return f"{h}: {self.horizon_mode}, ×1"
 
     @property
     def event_mgy(self) -> float:
@@ -2062,6 +2121,8 @@ class SPEAssessment:
             "calibrated": self.calibrated,
             "material_indicative": self.material_indicative,
             "sky_fraction": self.sky_fraction,
+            "horizon_deg": self.horizon_deg,
+            "horizon_factor": round(self.horizon_factor, 4),
             "validity_note": self.validity_note,
             "event_mGy": round(self.event_mgy, 2),
             "event_mSv": round(self.event_msv, 1),
@@ -2126,6 +2187,9 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         kernel_max_gcm2=fold["kernel_max_gcm2"],
         kernel_material=fold["kernel_material"],
         sky_fraction=fold["sky_fraction"],
+        horizon_deg=fold["horizon_deg"],
+        horizon_factor=fold["horizon_factor"],
+        horizon_mode=fold["horizon_mode"],
         material_indicative=_spe_material_indicative(spec),
         spectrum=fold["spectrum"],
         spectrum_label=fold["spectrum_label"],

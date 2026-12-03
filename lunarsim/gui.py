@@ -205,14 +205,40 @@ SPE_SKY_PRESETS = [                             # (value, short name, caption)
     (1.0, "Beamed event", "full fluence on the crew · upper bound"),
 ]
 
+# Site horizon: a uniform terrain mask at elevation alpha (crater floor, ridge
+# shadow). The GCR flood source loses the masked rings (make_source --horizon) and
+# its normalisation takes f_open = 1 - sin(alpha). The presets are the two A/B-tested
+# elevations (PC 2026-12-03: domes = 1 - sin(alpha), buried150 lining 0.89/0.77).
+# Rim albedo (secondaries from the crater wall) is not modelled.
+HORIZON_DEFAULT = "0"
+HORIZON_PRESETS = [                             # (value, short name, caption)
+    ("0", "Open plain", "flat terrain, no mask (default)"),
+    ("10", "10° horizon", "crater floor / ridge"),
+    ("20", "20° horizon", "deep crater floor"),
+]
+
+
+def _horizon_deg(value) -> float:
+    """Radio value -> elevation in deg (unknown values fall back to the open plain)."""
+    v = str(value) if value is not None else HORIZON_DEFAULT
+    return float(v) if v in {p for p, _, _ in HORIZON_PRESETS} else 0.0
+
+
+def _horizon_caption(value) -> str:
+    h = _horizon_deg(value)
+    return ("open plain (0°)" if not h
+            else f"{h:g}° mask · open sky ×{1.0 - math.sin(math.radians(h)):.3f}")
+
+
 # wall material the SPE depth kernel was transported through (dosimetry._spe_kernel_material)
 _SPE_KERNEL_LABEL = {"aluminium": "Al kernel", "polyethylene": "polyethylene kernel",
                      "evasuit": "EVA-suit kernel"}
 
 
-def _spe_scenario(event, sky=None) -> "SPEScenario":
+def _spe_scenario(event, sky=None, horizon=None) -> "SPEScenario":
     """SPEScenario for a radio value (falls back to the shielded worst case),
-    with the chosen sky fraction (falls back to the isotropic 0.5)."""
+    with the chosen sky fraction (falls back to the isotropic 0.5) and site horizon
+    (falls back to the open plain)."""
     sc = SPE_SCENARIOS.get(str(event), WORST_CASE_SPE)
     try:
         f = float(sky)
@@ -220,7 +246,10 @@ def _spe_scenario(event, sky=None) -> "SPEScenario":
         f = SPE_SKY_DEFAULT
     if f not in {v for v, _, _ in SPE_SKY_PRESETS}:
         f = SPE_SKY_DEFAULT
-    return sc if f == sc.sky_fraction else _dc_replace(sc, sky_fraction=f)
+    h = _horizon_deg(horizon)
+    if f == sc.sky_fraction and h == sc.horizon_deg:
+        return sc
+    return _dc_replace(sc, sky_fraction=f, horizon_deg=h)
 
 CARD = {"background": CARD_BG, "border": f"1px solid {BORDER}",
         "borderRadius": "10px", "padding": "16px", "marginBottom": "14px"}
@@ -889,6 +918,19 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
                     "margin": "4px 0 0"}),
 
+    html.Div("Site Horizon", style=SECTION),
+    dcc.RadioItems(id="horizon-select", value=HORIZON_DEFAULT,
+                   options=[{"label": f" {name}: {cap}", "value": v}
+                            for v, name, cap in HORIZON_PRESETS],
+                   style={"color": INK, "fontSize": "13px"},
+                   labelStyle={"display": "flex", "alignItems": "center",
+                               "marginBottom": "6px", "color": INK},
+                   inputStyle={"marginRight": "8px", "accentColor": ACCENT}),
+    html.Div("Terrain blocking the low sky. GCR: open sky × (1 − sin α). "
+             "SPE: credited for domes only. Rim albedo not modelled.",
+             style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
+                    "margin": "4px 0 0"}),
+
     html.Div("SPE Design Event", style=SECTION),
     dcc.RadioItems(id="spe-select", value=SPE_DEFAULT,
                    options=[{"label": f" {name}: {cap}", "value": v}
@@ -1119,10 +1161,12 @@ def _switch_tab(tab):
 @app.callback(
     Output("scoring-conditions", "children"), Output("scenario-note", "children"),
     Input("scenario", "value"), Input("phi-select", "value"),
-    Input("spe-select", "value"), Input("spe-sky", "value"))
-def _scenario_conditions(scenario, phi, spe_event, spe_sky=None):
+    Input("spe-select", "value"), Input("spe-sky", "value"),
+    Input("horizon-select", "value"))
+def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None):
     gcr_field = _phi_caption(phi)
-    spe = _spe_scenario(spe_event, spe_sky)
+    spe = _spe_scenario(spe_event, spe_sky, horizon)
+    hz = _kv("Site horizon", _horizon_caption(horizon))
     sky = ("beamed, upper bound (1.0)" if spe.sky_fraction >= 1.0
            else f"isotropic ({spe.sky_fraction:g})")
     if scenario == "spe":
@@ -1136,6 +1180,7 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None):
             _kv("Spectrum", "Koldobskiy et al. 2021 GLE fit" if spe.spectrum == "k2021"
                 else "legacy King exp-in-rigidity"),
             _kv("Sky", sky),
+            hz,
             _kv("🔒 Limit", f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv (30-day BFO)"),
         ]
     elif scenario == "both":
@@ -1149,6 +1194,7 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None):
         rows = [
             _kv("GCR field", gcr_field),
             _kv("SPE event", f"{spe.name} · sky {sky}"),
+            hz,
             _kv("🔒 Gates", "career limit  +  30-day BFO limit"),
             _kv("🔒 Statistics", "converged full run"),
         ]
@@ -1158,6 +1204,7 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None):
                 "over the whole mission and judged against the annual / career limits.")
         rows = [
             _kv("GCR field", gcr_field),
+            hz,
             _kv("🔒 Mission", f"{SCORING_MISSION_DAYS} days"),
             _kv("🔒 Statistics", "converged full run"),
         ]
@@ -1456,9 +1503,10 @@ def _style_cascade(fig):
     State("phi-select", "value"),
     State("spe-select", "value"),
     State("spe-sky", "value"),
+    State("horizon-select", "value"),
     prevent_initial_call=True)
 def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, burial,
-              site, phi, spe_event, spe_sky=None):
+              site, phi, spe_event, spe_sky=None, horizon=None):
     layers = _layers_from_components(mats, ids, thks, active)
     if not any(L["t"] > 0 for L in layers):
         # No layer has a thickness -- refuse rather than score a fabricated wall.
@@ -1467,9 +1515,14 @@ def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, buri
     # Run the scoring preset at the chosen solar-cycle modulation. phi rides on the
     # RunTier, which both the MC source generation (bridge -> make_source --phi) and
     # every dosimetry fold read, so one override keeps the whole chain consistent.
-    tier = (SCORING_TIER if float(phi) == SCORING_TIER.phi_mv
-            else _dc_replace(SCORING_TIER, phi_mv=float(phi)))
-    spe = _spe_scenario(spe_event, spe_sky)
+    # The site horizon rides on the tier the same way (make_source --horizon and the
+    # flood f_open normalisation) and on the SPE scenario (fold sky factor).
+    tier = SCORING_TIER
+    if float(phi) != tier.phi_mv:
+        tier = _dc_replace(tier, phi_mv=float(phi))
+    if _horizon_deg(horizon):
+        tier = _dc_replace(tier, horizon_deg=_horizon_deg(horizon))
+    spe = _spe_scenario(spe_event, spe_sky, horizon)
     if scenario == "spe":
         # One acute event: a single proton cone at the fixed event fluence.
         # Converge on the wall lining (the skin/BFO surface); no ion composition.
@@ -1605,7 +1658,8 @@ def _poll(_n, jid):
         # lining recording signal -- check it before touching the flood assessments.
         # Gate 2 (SPE) is unaffected; the flood MC still ran and supplies statistics.
         a_tw = (assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
-                                    phi_MV=job.tier.phi_mv)
+                                    phi_MV=job.tier.phi_mv,
+                                    horizon_deg=_job_horizon(job))
                 if _gcr_thinwall_applies(job.spec) else None)
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec)
@@ -1681,7 +1735,8 @@ def _poll(_n, jid):
     # are shown), but the headline is the folded ICRP effective dose.
     if _gcr_thinwall_applies(job.spec):
         a_tw = assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
-                                   phi_MV=job.tier.phi_mv)
+                                   phi_MV=job.tier.phi_mv,
+                                   horizon_deg=_job_horizon(job))
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec)
             report = _report_text(job, gcr=(None, a_tw, None), thinwall=calibrated)
@@ -2162,6 +2217,28 @@ def _species_breakdown(a_skin):
 # free-field GCR flux -- no gauge, no 1/R^2, target-blind. The headline is the
 # ICRP-60 whole-body effective dose; there is no NASA twin or neutron-lineage
 # scorer in this kernel, and the phantom IS the score (no separate point dose).
+def _job_horizon(job) -> float:
+    return float(getattr(getattr(job, "tier", None), "horizon_deg", 0.0) or 0.0)
+
+
+_HORIZON_KERNEL_NOTE = ("Site horizon on the thin-wall kernel: the dose is scaled "
+                        "analytically by the open-sky fraction 1 − sin α, so it is "
+                        "indicative. The kernel was transported under the open sky; "
+                        "the factor matched the flood MC on domes, but has not been "
+                        "tested on the kernel itself.")
+
+
+def _thinwall_size_note(calibrated, horizon_deg=0.0):
+    """Card note for the kernel path: None when calibrated on the open plain, else
+    the amber material and/or horizon caveat."""
+    parts = []
+    if not calibrated:
+        parts.append(_thinwall_note(False)[1])
+    if horizon_deg:
+        parts.append(_HORIZON_KERNEL_NOTE)
+    return ("#d29922", " ".join(parts)) if parts else None
+
+
 def _thinwall_note(calibrated):
     """(colour, text) banner explaining the thin-wall regime; amber + 'indicative'
     when the wall is not aluminium-dominated (folded on the Al transport kernel)."""
@@ -2246,7 +2323,7 @@ def _suit_score_card(a, rel_txt, context=None, size_note=None):
 
 
 def _suit_metric_cards(a, job, calibrated):
-    size_note = None if calibrated else _thinwall_note(calibrated)
+    size_note = _thinwall_size_note(calibrated, _job_horizon(job))
     ad = job.spec.areal_density_gcm2()
     return [
         _suit_score_card(a, _pm(a.rel_err),
@@ -2295,7 +2372,7 @@ def _thinwall_metric_cards(a, job, calibrated):
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
-    size_note = None if calibrated else _thinwall_note(calibrated)
+    size_note = _thinwall_size_note(calibrated, _job_horizon(job))
     return ([banner] if banner else []) + [
         _score_card(a.annual_msv, rel_txt, a,
                     qf_label="ICRP-60 Q(L) · thin-wall phantom-matched",
@@ -2419,6 +2496,7 @@ def _spe_analysis_body(a, job):
         _kv("Fluence folded (10 MeV–20 GeV × sky)", f"{a.sim_fluence_cm2:.1e} /cm²"),
         _kv("Event spectrum", a.spectrum_label or a.spectrum),
         _kv("Event arrival", a.sky_label),
+        *([_kv("Site horizon", a.horizon_label)] if a.horizon_label else []),
         _kv("Kernel depth", f"{a.kernel_wall_gcm2:.1f} g/cm²"
             f" ({_SPE_KERNEL_LABEL.get(getattr(a, 'kernel_material', 'aluminium'), 'Al kernel')})"
             if a.kernel_wall_gcm2 is not None else "n/a"),
@@ -2453,6 +2531,18 @@ def _spe_analysis_body(a, job):
 # ----------------------------------------------------------------------
 # Design save / load  +  results report  (#2)
 # ----------------------------------------------------------------------
+def _horizon_report_lines(job, kernel):
+    """Report lines for a masked site; none on the open plain."""
+    h = _job_horizon(job)
+    if not h:
+        return []
+    how = ("analytic ×(1 − sin α) on the thin-wall kernel, indicative" if kernel
+           else "masked flood source, normalised by the open-sky fraction; a buried "
+                "habitat reads up to ~2% low (gauge bookkeeping, measured)")
+    return [f"- Site horizon: {_horizon_caption(str(int(h)) if h == int(h) else h)} "
+            f"({how}; rim albedo not modelled)"]
+
+
 def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
     """One-page markdown report of the completed run: design, verdict, breakdown.
     Built here (in the poll) while the assessments are in hand and stashed in the
@@ -2494,6 +2584,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
             L += ["## Gate 1 — chronic GCR field (rate while suited)" if combined
                   else "## Scenario — chronic GCR field (rate while suited)",
                   f"- Solar modulation: {_phi_caption(job.tier.phi_mv)}",
+                  *_horizon_report_lines(job, kernel=True),
                   f"- **EVA suit dose rate (organ-weighted, ICRP-60 Q(L)): "
                   f"{_per_hour_msv(head):.4f} mSv/h{_pm(head.rel_err)}** "
                   f"(≈ {_per_hour_msv(head) * 1000:.0f} µSv/h)",
@@ -2521,6 +2612,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
         L += ["## Gate 1 — chronic GCR field (annual)" if combined
               else "## Scenario — chronic GCR field (annual)",
               f"- Solar modulation: {_phi_caption(job.tier.phi_mv)}",
+              *_horizon_report_lines(job, kernel=thinwall is not None),
               f"- Mission: {SCORING_MISSION_DAYS} days",
               f"- **Protection score (habitat-wide, {head_qf}): {head.annual_msv:.1f} mSv/yr**"]
         if cmp_nasa is not None:
@@ -2585,6 +2677,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- Event proton fluence (>30 MeV, free space): {spe.event_fluence_cm2:.1e} /cm²",
               f"- Event spectrum: {spe.spectrum_label or spe.spectrum}",
               f"- Event arrival: {spe.sky_label}",
+              *([f"- Site horizon: {spe.horizon_label}"] if spe.horizon_label else []),
               f"- Fluence folded (10 MeV–20 GeV × sky): {spe.sim_fluence_cm2:.1e} /cm²",
               f"- **BFO event dose-equivalent: {spe.event_msv:.0f} mSv**",
               f"- Skin event dose-equivalent: {skin_txt}",
