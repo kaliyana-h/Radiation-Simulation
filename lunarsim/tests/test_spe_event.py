@@ -180,30 +180,84 @@ class TestSpectrumUncertaintyDisplay(unittest.TestCase):
         self.result = _Result(HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
                                           walls=[WallLayer("aluminium", 20.0)]))
 
-    def test_k2021_carries_quoted_fit_accuracy_king_does_not(self):
+    def test_k2021_spectrum_uncert_is_dose_weighted_linear(self):
         import dataclasses
         for sc in (WORST_CASE_SPE, OCT1989_SPE, SOFT_SPE):
             a = dosimetry.assess_spe(self.result, sc)
-            self.assertAlmostEqual(a.spectrum_uncert,
-                                   ms.k2021_fit_accuracy(sc.event) / 100.0)
-        self.assertAlmostEqual(dosimetry.assess_spe(self.result, WORST_CASE_SPE)
-                               .spectrum_uncert, 0.21)
+            ds = [ms.K2021_GLE[g][6] / 100.0 for g in ms.SPE_EVENT_GLES[sc.event]]
+            for u in (a.spectrum_uncert, a.bfo_spectrum_uncert, a.skin_spectrum_uncert):
+                # a dose-weighted mean of the GLE Deltas: inside [min, max]
+                self.assertGreaterEqual(u, min(ds) - 1e-12)
+                self.assertLessEqual(u, max(ds) + 1e-12)
+            self.assertEqual(a.spectrum_uncert, a.skin_spectrum_uncert)  # skin=True
+            for f in (a.below_fit_fraction, a.bfo_below_fit_fraction):
+                self.assertGreaterEqual(f, 0.0)
+                self.assertLessEqual(f, 1.0)
+        # one GLE: its Delta exactly, at every shell
+        a = dosimetry.assess_spe(self.result, WORST_CASE_SPE)
+        self.assertAlmostEqual(a.spectrum_uncert, 0.21)
+        self.assertAlmostEqual(a.bfo_spectrum_uncert, 0.21)
+        # the headline follows the skin flag
+        b = dosimetry.assess_spe(self.result, OCT1989_SPE, skin=False)
+        self.assertEqual(b.spectrum_uncert, b.bfo_spectrum_uncert)
         king = dosimetry.assess_spe(self.result,
                                     dataclasses.replace(WORST_CASE_SPE, spectrum="king"))
         self.assertIsNone(king.spectrum_uncert)
+        self.assertIsNone(king.below_fit_fraction)
+        self.assertFalse(king.spectrum_extrapolated)
+        self.assertEqual(king.total_rel_err, king.rel_err)
 
-    def test_card_shows_spectrum_fit_not_mc(self):
+    def test_per_gle_weights_sum_to_event(self):
+        nodes = (10.0, 30.0, 100.0, 1000.0, 20000.0)
+        for ev in ("oct1989", "aug1972"):
+            tot = dosimetry._spe_loglog_weights(ev, None, None, nodes, model="k2021")
+            per = [dosimetry._spe_loglog_weights(ev, None, None, nodes, model="k2021",
+                                                 gle=g) for g in ms.SPE_EVENT_GLES[ev]]
+            for j, pts in enumerate(tot):
+                for k, (t, w) in enumerate(pts):
+                    self.assertAlmostEqual(sum(p[j][k][1] for p in per), w,
+                                           delta=1e-9 * abs(w) + 1e-30)
+        with self.assertRaises(ValueError):
+            dosimetry._spe_loglog_weights("feb1956", None, None, nodes, model="king",
+                                          gle=5)
+
+    def test_weights_below_split(self):
+        nodes = (10.0, 30.0, 100.0)
+        w = dosimetry._spe_loglog_weights("feb1956", None, None, nodes, model="k2021")
+        lo = dosimetry._spe_weights_below(w, nodes, 30.0)
+        self.assertTrue(all(x == wt for (_, x), (_, wt) in zip(lo[0], w[0])))
+        self.assertTrue(all(x == 0.0 for _, x in lo[1]))
+
+    def test_total_rel_err_is_quadrature(self):
+        import dataclasses
+        a = dosimetry.assess_spe(self.result, WORST_CASE_SPE)
+        a = dataclasses.replace(a, rel_err=0.03, skin_rel_err=0.04)
+        self.assertAlmostEqual(a.total_rel_err, (0.21 ** 2 + 0.03 ** 2) ** 0.5)
+        self.assertAlmostEqual(a.skin_total_rel_err, (0.21 ** 2 + 0.04 ** 2) ** 0.5)
+
+    def test_extrapolated_flag(self):
+        import dataclasses
+        a = dosimetry.assess_spe(self.result, WORST_CASE_SPE)
+        self.assertFalse(dataclasses.replace(a, below_fit_fraction=0.09)
+                         .spectrum_extrapolated)
+        self.assertTrue(dataclasses.replace(a, below_fit_fraction=0.10)
+                        .spectrum_extrapolated)
+
+    def test_card_shows_total_with_breakdown(self):
         try:
             from lunarsim import gui
         except ImportError:
             self.skipTest("dash not installed")
         import dataclasses
         a = dosimetry.assess_spe(self.result, WORST_CASE_SPE)
-        a = dataclasses.replace(a, rel_err=0.007)
-        self.assertEqual(gui._spe_pm(a), " (±~21%, spectrum fit)")
+        a = dataclasses.replace(a, rel_err=0.007, skin_rel_err=0.012,
+                                below_fit_fraction=0.0, skin_below_fit_fraction=0.0)
+        self.assertEqual(gui._spe_pm(a), " ± 21% (spectrum 21%, MC 0.7%)")
+        self.assertEqual(gui._spe_pm(a, "skin"), " ± 21% (spectrum 21%, MC 1.2%)")
+        ex = dataclasses.replace(a, below_fit_fraction=0.25)
+        self.assertTrue(gui._spe_pm(ex).startswith(" ≥ ±21% (spectrum 21%, MC 0.7%; 25%"))
         king = dataclasses.replace(a, spectrum_uncert=None)
         self.assertEqual(gui._spe_pm(king), gui._pm(0.007))
-
 
 if __name__ == "__main__":
     unittest.main()

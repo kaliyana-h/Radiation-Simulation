@@ -151,6 +151,56 @@ DAYS_PER_YEAR = 365.0
 # dose target and no CAL refit. Memory [[flood-heavy-abundance-overweight]].
 GCR_PROTON_FLUX_REF_2PI = 2.0   # protons/cm^2/s, solar-min lunar surface, phi=400 MV
 GCR_CALIB_PHI_MV = 400.0        # reference modulation the calibration is pinned to
+
+# --- Solar-modulation potential uncertainty (headline +/-) -----------------
+# Usoskin et al. 2005 (JGR 110, A12108, p.5; paper/Resources "Heliospheric
+# modulation of cosmic rays Monthly.pdf"): phi "is reconstructed within the
+# accuracy of 50 MV (90% confidence level) after 1964" -> 1 sigma = 50/1.645.
+# Caveats: that phi scale is LIS-dependent (ours is mapped to Matthiae W, anchored
+# phi 400 -> W 4), and the Matthiae model's own accuracy is not included.
+PHI_SIGMA_MV = 50.0 / 1.645
+# Flood-MC phi sensitivity, measured, not fitted: PC phi sweep at 54 g/cm2 Al
+# (paper/phi_sweep.py, 2026-11-17, post swing-match fix): lining E in mSv/yr.
+# The flood cannot be refolded at another phi, so its phi term is the local slope
+# of ln E(phi) on this sweep times PHI_SIGMA_MV -- APPROXIMATE (the slope varies
+# with shielding; measured only at 54 g/cm2).
+PHI_SWEEP_54 = ((400.0, 207.9), (650.0, 159.6), (1100.0, 107.7))
+
+
+def phi_rel_err_flood(phi_MV: float = GCR_CALIB_PHI_MV,
+                      sigma_MV: float = PHI_SIGMA_MV) -> float:
+    """Approximate relative dose-equivalent error from a 1-sigma phi error, flood
+    engine: |d ln E / d phi| of the sweep segment holding phi (end segments outside
+    400-1100 MV) times sigma. At phi 400: 0.00106/MV x 30.4 = 3.2%."""
+    pts = PHI_SWEEP_54
+    k = 0
+    while k < len(pts) - 2 and phi_MV >= pts[k + 1][0]:
+        k += 1
+    (p0, e0), (p1, e1) = pts[k], pts[k + 1]
+    return abs(math.log(e1 / e0) / (p1 - p0)) * sigma_MV
+
+
+def phi_rel_err_kernel(spec, phi_MV: float = GCR_CALIB_PHI_MV,
+                       sigma_MV: float = PHI_SIGMA_MV) -> Optional[float]:
+    """Relative effective-dose error from a 1-sigma phi error, thin-wall kernel:
+    exact refold at phi +/- sigma, half the spread over the central value. (The
+    horizon factor cancels.) The Matthiae W is integer-valued and floors at 0, so
+    the lower side of phi 400 is clipped near the deepest-minimum W -- the half
+    spread then reflects that physical floor. None if the fold has no dose."""
+    e = [fold_gcr_thinwall(spec, p)["E_sv_s"]
+         for p in (phi_MV, max(phi_MV - sigma_MV, 0.0), phi_MV + sigma_MV)]
+    if e[0] <= 0:
+        return None
+    return abs(e[1] - e[2]) / (2.0 * e[0])
+
+
+def headline_rel_err(mc_rel: Optional[float], *others: Optional[float]) -> Optional[float]:
+    """Headline +/-: the MC error combined in quadrature with the counted model
+    terms (phi for GCR, spectrum fit for SPE). None while the MC error is unknown
+    (the GUI then says so rather than printing a model-only bar as complete)."""
+    if mc_rel is None:
+        return None
+    return math.sqrt(mc_rel ** 2 + sum(o ** 2 for o in others if o))
 UPPER_HEMISPHERE_SR = 2.0 * math.pi   # Matthiae absolute: intensity -> 2*pi scalar fluence
 
 # --- Outer-gauge re-anchor -----------------------------------------------
@@ -804,6 +854,12 @@ class DoseAssessment:
     # code version + GCR model + CAL behind this number (see provenance()); None for
     # single-species assess() results
     provenance: Optional[dict] = None
+    # Relative uncertainty of the dose-equivalent from the solar-modulation
+    # potential's own reconstruction error (PHI_SIGMA_MV, 1 sigma), and how it was
+    # obtained ("kernel refold" exact / "sweep slope" approximate). Counted in the
+    # headline +/- with the MC error (headline_rel_err). None = not evaluated.
+    phi_rel_err: Optional[float] = None
+    phi_err_method: Optional[str] = None
 
     # ---- absorbed dose ----
     @property
@@ -1093,6 +1149,8 @@ def assess_composition(species_results: list,
            for ch in si_chan},
         si_charged_let_ratios=(tuple(v / let_den for v in let_num)
                                if let_complete and let_num and let_den > 0 else None),
+        phi_rel_err=phi_rel_err_flood(phi_MV),
+        phi_err_method="sweep slope",
         provenance=provenance(model, engine="flood",
                               **(horizon_stamp(getattr(species_results[0][1], "tier", None))
                                  if species_results else {})),
@@ -1538,6 +1596,8 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
         contributions=contributions,
         neutron_fraction=None,
         regime="thinwall",
+        phi_rel_err=phi_rel_err_kernel(spec, phi_MV),
+        phi_err_method="kernel refold",
         provenance=provenance(f["model"], engine="kernel",
                               kernel=f["kernel_path"].name,
                               kernel_sha=_file_digest(f["kernel_path"]),
@@ -1673,19 +1733,29 @@ def _spe_model(scenario) -> tuple:
 
 @functools.lru_cache(maxsize=32)
 def _spe_loglog_weights(event: str, r0: Optional[float], e0: Optional[float],
-                        nodes: tuple, m: int = 48, model: str = "king") -> tuple:
+                        nodes: tuple, m: int = 48, model: str = "king",
+                        gle: Optional[int] = None) -> tuple:
     """Per node-interval quadrature ((t_k, w_k), ...): event fluence w_k [/cm^2] at
     fractional log-E position t_k between nodes j and j+1 (mirrors
     paper/spe_depth_kernel.loglog_weights).  model "k2021": w_k is the exact
     Koldobskiy et al. 2021 fluence in the sub-bin, F(>g_k) - F(>g_k+1); model "king":
-    the legacy King shape scaled to the >30 MeV anchor (midpoint rule)."""
+    the legacy King shape scaled to the >30 MeV anchor (midpoint rule).
+    gle (k2021 only): that one GLE's fluence instead of the event sum; the per-GLE
+    weights add up to the event's exactly."""
     ms = _load_make_source()
     k2021 = model == "k2021"
+    if gle is not None and not k2021:
+        raise ValueError("per-GLE weights exist only for the k2021 spectrum")
     scale = None if k2021 else _spe_scale(event, r0, e0)
+
+    def F_of(x):
+        if gle is None:
+            return ms.k2021_integral(event, x)
+        return ms.k2021_gle_integral(ms._proton_rigidity_MV(x) / 1000.0, gle)
     out = []
     for a, b in zip(nodes[:-1], nodes[1:]):
         g = [a * (b / a) ** (k / m) for k in range(m + 1)]
-        F = [ms.k2021_integral(event, x) for x in g] if k2021 else None
+        F = [F_of(x) for x in g] if k2021 else None
         pts = []
         for k in range(m):
             e = math.sqrt(g[k] * g[k + 1])
@@ -1899,6 +1969,61 @@ def _spe_al_equivalent_fraction(spec) -> float:
     return al / tot if tot else 1.0
 
 
+# Lower edge of the K2021 reconstruction: "a full reconstruction ... was performed
+# in the energy range above 30 MeV" and the fits "are not recommended to be
+# extrapolated to energies below 30 MeV" (Koldobskiy et al. 2021, A&A 647, A132,
+# abstract and Sect. 5). The quoted Delta describes the spectrum above this only.
+K2021_RANGE_MIN_MEV = 30.0
+
+
+def _spe_weights_below(weights: tuple, nodes: tuple, e_max: float) -> tuple:
+    """The quadrature `weights` with every sub-bin at or above e_max zeroed."""
+    out = []
+    for (a, b), pts in zip(zip(nodes[:-1], nodes[1:]), weights):
+        out.append(tuple((t, w if a * (b / a) ** t < e_max else 0.0) for t, w in pts))
+    return tuple(out)
+
+
+def _spe_spectrum_uncert(event, r0, e0, nodes, model, K, depth, make_fold, shells):
+    """({shell: {q: delta}}, {shell: {q: f_below}}) for a k2021 fold, else (None, None).
+
+    delta is the K2021 fit accuracy carried LINEARLY (fully correlated) across the
+    event's GLEs: sum_g D_g Delta_g / sum_g D_g, D_g that GLE's own fold at this
+    depth and shell (user decision 2026-12-04: the GLE fits share the neutron-monitor
+    yield function, the method and the flat low-energy error, so they do not
+    average out). A one-GLE event gets its Delta unchanged. Delta is K2021's
+    log-sampled mean 68% half-width of F(>R) above ~230 MV, so delta is a 1-sigma
+    relative error on the dose to the extent the dose is made by that range.
+    f_below is the share of the dose from protons below K2021_RANGE_MIN_MEV, where
+    the fit is an extrapolation and Delta does not apply."""
+    if model != "k2021":
+        return None, None
+    ms = _load_make_source()
+    gles = ms.SPE_EVENT_GLES[event]
+    keys = [(sh, q) for sh in shells for q in shells[sh]]
+    if len(gles) == 1:
+        d = ms.K2021_GLE[gles[0]][6] / 100.0
+        delta = {sh: {q: d for q in shells[sh]} for sh in shells}
+    else:
+        per = {g: _spe_depth_interp(K, depth, make_fold(
+                   _spe_loglog_weights(event, r0, e0, nodes, model=model, gle=g)))
+               for g in gles}
+        dmax = max(ms.K2021_GLE[g][6] for g in gles) / 100.0
+        delta = {sh: {} for sh in shells}
+        for sh, q in keys:
+            tot = sum(per[g][sh][q][0] for g in gles)
+            delta[sh][q] = (sum(per[g][sh][q][0] * ms.K2021_GLE[g][6] for g in gles)
+                            / tot / 100.0 if tot > 0 else dmax)
+    w_all = _spe_loglog_weights(event, r0, e0, nodes, model=model)
+    low = _spe_depth_interp(K, depth, make_fold(
+        _spe_weights_below(w_all, nodes, K2021_RANGE_MIN_MEV)))
+    below = {sh: {} for sh in shells}
+    for sh, q in keys:
+        tot = shells[sh][q][0]
+        below[sh][q] = min(max(low[sh][q][0] / tot, 0.0), 1.0) if tot > 0 else 0.0
+    return delta, below
+
+
 def fold_spe(scenario: SPEScenario, spec) -> dict:
     """Fold an SPE proton spectrum against the depth-resolved response kernel.
 
@@ -1927,13 +2052,17 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     depth = min(max(ad, lo), hi)
     weights = _spe_loglog_weights(scenario.event, r0, e0, nodes, model=model)
 
-    def fold_point(point):
-        return {shell: {q: tuple(sky * x for x in _spe_fold_loglog(
-                            point["R"][shell][q], point["Rsem"][shell][q], weights))
-                        for q in ("D", "I", "N")}
-                for shell, _wT in K["meta"]["organs"]}
+    def make_fold(wts):
+        def fold_point(point):
+            return {shell: {q: tuple(sky * x for x in _spe_fold_loglog(
+                                point["R"][shell][q], point["Rsem"][shell][q], wts))
+                            for q in ("D", "I", "N")}
+                    for shell, _wT in K["meta"]["organs"]}
+        return fold_point
 
-    shells = _spe_depth_interp(K, depth, fold_point)
+    shells = _spe_depth_interp(K, depth, make_fold(weights))
+    delta, below = _spe_spectrum_uncert(scenario.event, r0, e0, nodes, model, K,
+                                        depth, make_fold, shells)
     folded = sky * sum(w for pts in weights for _t, w in pts)
     return {"shells": shells, "folded_cm2": folded, "r0_MV": r0,
             "sky_fraction": sky / hfac, "horizon_factor": hfac, "horizon_mode": hmode,
@@ -1943,7 +2072,8 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
             "anchor_cm2": ms.spe_integral_fluence(scenario.event, model),
             "areal_gcm2": ad, "depth_gcm2": depth, "in_grid": lo <= ad <= hi,
             "kernel_material": material, "kernel_max_gcm2": hi,
-            "kernel_path": _spe_depth_kernel_path(material)}
+            "kernel_path": _spe_depth_kernel_path(material),
+            "spectrum_uncert_shells": delta, "below_fit_shells": below}
 
 
 def fold_spe_onewall(scenario: SPEScenario, spec) -> dict:
@@ -1996,6 +2126,11 @@ def _spe_material_indicative(spec) -> bool:
 # ----------------------------------------------------------------------
 # Solar Particle Event assessment (acute, event-total)
 # ----------------------------------------------------------------------
+# Share of a shell's dose from protons below the K2021 fit range above which the
+# spectrum part of the +/- is shown as a floor ("extrapolated"), not a 1-sigma.
+SPE_EXTRAPOLATED_FRACTION = 0.10
+
+
 @dataclass
 class SPEAssessment:
     """Total dose delivered by a single solar particle event.
@@ -2031,10 +2166,39 @@ class SPEAssessment:
     kernel_material: str = "aluminium"        # wall material the SPE kernel used
     spectrum: str = "k2021"                   # "k2021" (shipped) | "king" (legacy)
     spectrum_label: str = ""                  # human-readable spectrum provenance
-    # Quoted K2021 fit accuracy for the event (max over its GLEs), as a
-    # fraction. The dominant SPE uncertainty; stated as-is, NOT propagated
-    # through the fold. None for the legacy King spectrum (no quoted error).
+    # K2021 spectrum-fit uncertainty of the HEADLINE shell's dose-equivalent, as a
+    # fraction: each GLE's quoted Delta weighted by its dose share at this depth and
+    # shell, combined linearly (fully correlated). None for the legacy King spectrum
+    # (no quoted error). bfo_/skin_ are the same for those two shells.
     spectrum_uncert: Optional[float] = None
+    bfo_spectrum_uncert: Optional[float] = None
+    skin_spectrum_uncert: Optional[float] = None
+    # share of each shell's dose-equivalent from protons below 30 MeV, where the
+    # K2021 fit is extrapolated and its Delta does not apply (None for King)
+    below_fit_fraction: Optional[float] = None
+    bfo_below_fit_fraction: Optional[float] = None
+    skin_below_fit_fraction: Optional[float] = None
+    bfo_rel_err: Optional[float] = None       # BFO shell MC error (rel_err = headline shell)
+
+    @property
+    def total_rel_err(self) -> Optional[float]:
+        """Headline +/-: kernel MC error (+) spectrum-fit uncertainty in quadrature."""
+        return headline_rel_err(self.rel_err, self.spectrum_uncert)
+
+    @property
+    def bfo_total_rel_err(self) -> Optional[float]:
+        return headline_rel_err(self.bfo_rel_err, self.bfo_spectrum_uncert)
+
+    @property
+    def skin_total_rel_err(self) -> Optional[float]:
+        return headline_rel_err(self.skin_rel_err, self.skin_spectrum_uncert)
+
+    @property
+    def spectrum_extrapolated(self) -> bool:
+        """True when >= SPE_EXTRAPOLATED_FRACTION of the headline dose comes from
+        protons below the K2021 fit range: the spectrum part of the +/- is then a
+        floor, not a 1-sigma (the extrapolated part has no quoted error)."""
+        return (self.below_fit_fraction or 0.0) >= SPE_EXTRAPOLATED_FRACTION
 
     @property
     def validity_note(self) -> str:
@@ -2165,6 +2329,12 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
     # headline shell follows the `skin` flag (backward compat); both shells are
     # always populated so the caller can show skin and BFO side by side.
     hd, hd_sem, hn = (sd, sd_sem, sn) if skin else (dd, dd_sem, dn)
+    # spectrum uncertainty / below-fit share of the dose-EQUIVALENT (N, the
+    # quantity every SPE mSv number is made of)
+    du, bl = fold["spectrum_uncert_shells"], fold["below_fit_shells"]
+    su = {sh: (du[sh]["N"] if du else None) for sh in ("skin", "deep")}
+    sb = {sh: (bl[sh]["N"] if bl else None) for sh in ("skin", "deep")}
+    head = "skin" if skin else "deep"
     eff_q = (hn / hd) if hd else quality_factor
     rel_err = (hd_sem / hd) if hd else None
 
@@ -2193,8 +2363,13 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         material_indicative=_spe_material_indicative(spec),
         spectrum=fold["spectrum"],
         spectrum_label=fold["spectrum_label"],
-        spectrum_uncert=(_load_make_source().k2021_fit_accuracy(scenario.event) / 100.0
-                         if fold["spectrum"] == "k2021" else None),
+        spectrum_uncert=su[head],
+        bfo_spectrum_uncert=su["deep"],
+        skin_spectrum_uncert=su["skin"],
+        below_fit_fraction=sb[head],
+        bfo_below_fit_fraction=sb["deep"],
+        skin_below_fit_fraction=sb["skin"],
+        bfo_rel_err=(dd_sem / dd) if dd else None,
     )
 
 

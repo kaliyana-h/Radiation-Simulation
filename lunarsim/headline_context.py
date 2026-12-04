@@ -72,6 +72,18 @@ GATE_STEP = 1.169          # kernel->flood headline step at the 19 g/cm2 crossov
 BOTTOM_NODE_BIAS = ((0.0, 0.05), (2.025, 0.03), (10.0, 0.0))
 NASA_Q_RATIO = 1.20        # ICRP-60 -> NASA/Cucinotta Q at the organ level (Option C
                            # i3); a CONVENTION choice, reported, not added to the band
+# Flood normalisation: the shipped CAL 0.94932 is a historical re-anchor; the
+# geometric gauge ray-trace and the PC per-species measure give CAL_phys ~0.999
+# (2026-11-05), so the flood reads ~5% LOW. User decision: KEEP CAL, document it.
+# Flood engine only (the kernel is normalised to the free-field flux directly).
+CAL_SHIPPED = 0.94932
+CAL_PHYS = 0.999
+# Delta-ray Q convention: giving an ion's delta electrons the parent's Q (instead
+# of their own L) raises E by +0.34% at 54 g/cm2 and +1.8% at 19 (paired parent-Q
+# twin, full-composition fold, 2026-11-18; a LOWER bound). User decision: keep
+# own-L ICRP scoring, so like NASA Q this is a convention, reported not in band.
+# Linear in depth between the two measured points, held flat outside them.
+DELTA_RAY_BIAS = ((19.0, 0.018), (54.0, 0.0034))
 
 
 def _ceiling_bias(ad_gcm2: float) -> float:
@@ -88,6 +100,12 @@ def _bottom_node_bias(ad_gcm2: float) -> float:
         if x <= x1:
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
     return 0.0
+
+
+def _delta_ray_bias(ad_gcm2: float) -> float:
+    (x0, y0), (x1, y1) = DELTA_RAY_BIAS
+    x = min(max(ad_gcm2, x0), x1)
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
 
 def _gate_weight(ad_gcm2: float, crossover_gcm2: float) -> float:
@@ -125,6 +143,10 @@ def systematic_band(ad_gcm2: float, engine: str,
                       "label": "flux below the kernel's lowest energy node (bound)",
                       "lo": 1.0, "hi": 1 + _bottom_node_bias(ad_gcm2),
                       "kind": "bias", "in_band": True})
+    if engine == "flood":
+        terms.append({"key": "cal", "label": "flood normalisation (CAL ~5% low)",
+                      "lo": 1.0, "hi": CAL_PHYS / CAL_SHIPPED,
+                      "kind": "bias", "in_band": True})
     w = _gate_weight(ad_gcm2, crossover_gcm2)
     if w > 0:
         step = 1 + (GATE_STEP - 1) * w
@@ -134,6 +156,10 @@ def systematic_band(ad_gcm2: float, engine: str,
                       "lo": lo, "hi": hi, "kind": "bias", "in_band": True})
     terms.append({"key": "q_model", "label": "quality-factor convention (NASA Q)",
                   "lo": 1.0, "hi": NASA_Q_RATIO, "kind": "bias", "in_band": False})
+    terms.append({"key": "delta_ray",
+                  "label": "delta-ray Q convention (parent-ion Q, lower bound)",
+                  "lo": 1.0, "hi": 1 + _delta_ray_bias(ad_gcm2),
+                  "kind": "bias", "in_band": False})
 
     used = [t for t in terms if t["in_band"]]
     sym = sum((t["hi"] - 1) ** 2 for t in used if t["kind"] == "sym") ** 0.5

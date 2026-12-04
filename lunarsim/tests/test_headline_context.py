@@ -128,12 +128,33 @@ class TestSystematicBand(unittest.TestCase):
 
     def test_excluded_terms_do_not_widen(self):
         b = systematic_band(54.0, "flood")
-        q = next(t for t in b["terms"] if t["key"] == "q_model")
-        self.assertFalse(q["in_band"])
+        for key in ("q_model", "delta_ray", "physics_list"):
+            self.assertFalse(next(t for t in b["terms"] if t["key"] == key)["in_band"])
         sym = (0.15 ** 2 + 0.25 ** 2) ** 0.5
         ceil = next(t for t in b["terms"] if t["key"] == "ceiling")["hi"]
-        self.assertAlmostEqual(b["hi"], (1 + sym) * ceil, places=9)
+        self.assertAlmostEqual(b["hi"], (1 + sym) * ceil * 0.999 / 0.94932, places=9)
         self.assertAlmostEqual(b["lo"], 1 / (1 + sym), places=9)
+
+    def test_cal_term_flood_only(self):
+        def cal(g, eng):
+            return next((t for t in systematic_band(g, eng)["terms"]
+                         if t["key"] == "cal"), None)
+        c = cal(54.0, "flood")
+        self.assertAlmostEqual(c["hi"], 0.999 / 0.94932, places=12)   # ~+5.2%
+        self.assertEqual(c["lo"], 1.0)                 # one-sided: flood reads low
+        self.assertTrue(c["in_band"])
+        self.assertIsNone(cal(5.0, "kernel"))          # kernel uses free-field flux
+
+    def test_delta_ray_term(self):
+        def dr(g):
+            return next(t for t in systematic_band(g, "flood")["terms"]
+                        if t["key"] == "delta_ray")
+        self.assertAlmostEqual(dr(54.0)["hi"], 1.0034, places=9)   # measured
+        self.assertAlmostEqual(dr(19.0)["hi"], 1.018, places=9)    # measured
+        self.assertAlmostEqual(dr(36.5)["hi"], 1 + (0.018 + 0.0034) / 2, places=9)
+        self.assertAlmostEqual(dr(5.0)["hi"], 1.018, places=9)     # held flat
+        self.assertAlmostEqual(dr(150.0)["hi"], 1.0034, places=9)
+        self.assertEqual(dr(30.0)["lo"], 1.0)
 
     def test_band_text(self):
         b = {"lo": 0.5, "hi": 2.0, "terms": []}

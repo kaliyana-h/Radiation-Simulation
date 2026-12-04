@@ -34,6 +34,7 @@ from .spec import (HabitatSpec, WallLayer, MATERIALS, SHAPES, REGOLITH_SITES,
 from .bridge import (FULL_RUN, WORST_CASE_SPE, SOFT_SPE, OCT1989_SPE,
                      DEFAULT_BEAM_SPOT_CM)
 from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
+                        headline_rel_err, SPE_EXTRAPOLATED_FRACTION,
                         gcr_scalar_fluence_rate, DOSE_LIMITS_MSV,
                         gauge_size_flag, _gauge_corr,
                         beam_footprint_flag,
@@ -777,17 +778,45 @@ def _pm(rel, sep=" ± ", unknown=" (error n/a)"):
     return f"{sep}{rel:.1%}" if rel < 0.095 else f"{sep}{rel:.0%}"
 
 
-def _spe_pm(a):
-    """Headline ± for an SPE dose: the dominant uncertainty only.
+def _pct(rel):
+    """A relative error as a percentage, one decimal under 10% (as _pm)."""
+    return f"{rel:.1%}" if rel < 0.095 else f"{rel:.0%}"
 
-    For the shipped K2021 spectra that is the event's quoted fit accuracy (stated
-    as-is, not propagated through the fold), which dwarfs the kernel MC error; the
-    MC error is kept for the analysis tab and the report. Legacy King has no quoted
-    spectrum error, so it falls back to the MC error."""
-    u = getattr(a, "spectrum_uncert", None)
-    if u:
-        return f" (±~{u * 100:.0f}%, spectrum fit)"
-    return _pm(a.rel_err)
+
+def _gcr_pm(mc, a, unknown=" (error n/a)"):
+    """Headline ± for a GCR dose: MC statistics (+) the solar-modulation phi
+    uncertainty in quadrature, with the two parts named. Falls back to the MC
+    error alone when the assessment carries no phi term (older results)."""
+    phi = getattr(a, "phi_rel_err", None)
+    if mc is None:
+        return unknown
+    if phi is None:
+        return _pm(mc)
+    return f"{_pm(headline_rel_err(mc, phi))} (MC {_pct(mc)}, φ {_pct(phi)})"
+
+
+def _spe_pm(a, shell=None):
+    """Headline ± for an SPE dose: kernel MC error (+) the K2021 spectrum-fit
+    uncertainty in quadrature, with the parts named.
+
+    The spectrum term is each GLE's quoted fit accuracy weighted by its dose share
+    and combined linearly (dosimetry._spe_spectrum_uncert). When >= 10% of the dose
+    comes from protons below the 30 MeV fit range, the ± is marked as a floor: that
+    part is an extrapolation with no quoted error. shell None is the headline
+    shell, "skin" the skin shell. Legacy King has no spectrum error, so it shows
+    the MC error alone."""
+    p = "skin_" if shell == "skin" else ""
+    u = getattr(a, f"{p}spectrum_uncert", None)
+    mc = getattr(a, f"{p}rel_err", None)
+    if not u:
+        return _pm(mc)
+    tot = headline_rel_err(mc, u) if mc is not None else u
+    parts = f"spectrum {_pct(u)}" + (f", MC {_pct(mc)}" if mc is not None else "")
+    below = getattr(a, f"{p}below_fit_fraction", None) or 0.0
+    if below >= SPE_EXTRAPOLATED_FRACTION:
+        return (f" ≥ ±{_pct(tot)} ({parts}; {below:.0%} of the dose is from protons "
+                "below the 30 MeV fit range, extrapolated)")
+    return f" ± {_pct(tot)} ({parts})"
 
 
 def _kv(k, v):
@@ -2074,7 +2103,7 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
         card_assess = head
         score = head.annual_msv
         skin_rel = _eq_rel(job.result, skin=True)
-        rel_txt = f" ± {skin_rel:.0%}" if skin_rel else ""
+        rel_txt = _gcr_pm(skin_rel, head, unknown="") if skin_rel else ""
         qf_label = "ICRP-60 Q(L)"
         cmp_line = (f"NASA/Cucinotta Q conservative cross-check: "
                     f"{cmp_nasa.annual_msv:.1f} mSv/yr"
@@ -2124,7 +2153,7 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
     seq = aeq.summary("career")
     head_qf = "ICRP-60 Q(L)"
     head_txt = (f"{head.annual_msv:.1f} mSv/year"
-                f"{f' ± {skin_err:.0%}' if skin_err else ''}"
+                f"{_gcr_pm(skin_err, head, unknown='') if skin_err else ''}"
                 if head is not None else "n/a")
     phantom_pt = f"{a.annual_msv:.1f} mSv/year" if a is not None else "n/a"
     # mean quality factor: emergent H/D for each model present
@@ -2326,7 +2355,7 @@ def _suit_metric_cards(a, job, calibrated):
     size_note = _thinwall_size_note(calibrated, _job_horizon(job))
     ad = job.spec.areal_density_gcm2()
     return [
-        _suit_score_card(a, _pm(a.rel_err),
+        _suit_score_card(a, _gcr_pm(a.rel_err, a),
                          context=headline_flags(ad, "kernel", a.quality_factor),
                          size_note=size_note),
         metric_card("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.3g} mGy/h",
@@ -2343,7 +2372,7 @@ def _suit_analysis_body(a, job, calibrated):
                   "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
     return [
         _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
-            f"{_per_hour_msv(a):.4f} mSv/h{_pm(a.rel_err)}"),
+            f"{_per_hour_msv(a):.4f} mSv/h{_gcr_pm(a.rel_err, a)}"),
         *[_kv(f"Per {h}-h EVA", f"{_per_hour_msv(a) * h:.3f} mSv")
           for h in EVA_DURATIONS_H],
         _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.4f} mGy/h"),
@@ -2368,7 +2397,7 @@ def _suit_analysis_body(a, job, calibrated):
 def _thinwall_metric_cards(a, job, calibrated):
     if _is_suit(job.spec):
         return _suit_metric_cards(a, job, calibrated)
-    rel_txt = _pm(a.rel_err)
+    rel_txt = _gcr_pm(a.rel_err, a)
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
@@ -2400,7 +2429,7 @@ def _thinwall_analysis_body(a, job, calibrated):
                   "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
-            f"{a.annual_msv:.1f} mSv/year{_pm(a.rel_err)}"),
+            f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
         _kv("Verdict (career limit)", s["verdict"]),
         _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 1000:.4f} mGy/day"),
         _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day:.3f} mSv/day"),
@@ -2482,10 +2511,9 @@ def _spe_analysis_body(a, job):
     skin_line = (f"{a.skin_msv:.0f} mSv · {a.skin_msv / 1500 * 100:.1f}% of 1500 limit"
                  if a.skin_msv is not None else "n/a")
     calib_note = f"  ⚠ {a.validity_note}" if a.validity_note else ""
-    skin_err = _pm(a.skin_rel_err) if a.skin_msv is not None else ""
+    skin_err = _spe_pm(a, "skin") if a.skin_msv is not None else ""
     return [
-        _kv("◆ BFO EVENT DOSE-EQUIVALENT", f"{a.event_msv:.0f} mSv"
-            f"{_spe_pm(a)}" + (f" · MC{_pm(a.rel_err)}" if a.spectrum_uncert else "")),
+        _kv("◆ BFO EVENT DOSE-EQUIVALENT", f"{a.event_msv:.0f} mSv{_spe_pm(a)}"),
         _kv("Verdict (30-day BFO limit)", verdict),
         _kv("Skin dose-equivalent (event)", skin_line + skin_err),
         _kv("Absorbed dose, BFO (event)", f"{a.event_mgy:.1f} mGy"),
@@ -2517,12 +2545,17 @@ def _spe_analysis_body(a, job):
                  "(no regolith floor albedo), so other materials are scaled as "
                  "aluminium-equivalent; walls thicker than 200 g/cm² get no verdict; "
                  "event spectra are the Koldobskiy et al. 2021 neutron-monitor + "
-                 "spacecraft Band fits to each event's GLEs, quoted to 13–27%, and "
-                 "extrapolated below 15 MeV (which matters for skin behind thin walls, "
-                 "not for BFO behind thick ones). The headline ± is that quoted "
-                 "spectrum-fit accuracy, stated as-is (not propagated through the "
-                 "fold); the kernel's Monte-Carlo error is far smaller and is shown "
-                 "separately as 'MC ±'.",
+                 "spacecraft Band fits to each event's GLEs, quoted to 13–27% and "
+                 "reconstructed above 30 MeV only; below that the fit is extrapolated "
+                 "(this matters for skin behind thin walls, not for BFO behind thick "
+                 "ones). The ± is the spectrum-fit accuracy combined in quadrature "
+                 "with the kernel's Monte-Carlo error. For a multi-GLE event each "
+                 "GLE's quoted accuracy is weighted by its share of the dose at this "
+                 "depth and the GLEs are added linearly (treated as fully correlated: "
+                 "same neutron-monitor method), not averaged down. When ≥10% of a "
+                 "dose comes from protons below 30 MeV the ± is marked '≥' — that "
+                 "part has no quoted error. Not in the ±: the missing regolith floor "
+                 "albedo and the sky-fraction choice above.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2586,7 +2619,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                   f"- Solar modulation: {_phi_caption(job.tier.phi_mv)}",
                   *_horizon_report_lines(job, kernel=True),
                   f"- **EVA suit dose rate (organ-weighted, ICRP-60 Q(L)): "
-                  f"{_per_hour_msv(head):.4f} mSv/h{_pm(head.rel_err)}** "
+                  f"{_per_hour_msv(head):.4f} mSv/h{_gcr_pm(head.rel_err, head)}** "
                   f"(≈ {_per_hour_msv(head) * 1000:.0f} µSv/h)",
                   "- Per EVA: " + _per_eva_text(head),
                   f"- Absorbed dose rate: {head.dose_rate_ugy_day / 24000:.4f} mGy/h",
@@ -2614,7 +2647,8 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- Solar modulation: {_phi_caption(job.tier.phi_mv)}",
               *_horizon_report_lines(job, kernel=thinwall is not None),
               f"- Mission: {SCORING_MISSION_DAYS} days",
-              f"- **Protection score (habitat-wide, {head_qf}): {head.annual_msv:.1f} mSv/yr**"]
+              f"- **Protection score (habitat-wide, {head_qf}): {head.annual_msv:.1f} mSv/yr"
+              f"{_gcr_pm(head.rel_err if thinwall is not None else _eq_rel(job.result, skin=head is a_skin), head, unknown='')}**"]
         if cmp_nasa is not None:
             L.append(f"- NASA/Cucinotta Q conservative cross-check: "
                      f"{cmp_nasa.annual_msv:.1f} mSv/yr")
@@ -2634,7 +2668,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                  f"(×{band['lo']:.2f}–{band['hi']:.2f}; MC ± is statistics only)")
         for t in band["terms"]:
             how = (f"×{t['lo']:.2f}–{t['hi']:.2f}" if t["kind"] == "sym" or t["lo"] < 1
-                   else f"+{(t['hi'] - 1) * 100:.0f}% one-sided")
+                   else f"+{_pct(t['hi'] - 1)} one-sided")
             L.append(f"  - {t['label']}: {how}"
                      + ("" if t["in_band"] else " — reported, not in band"))
         if head.provenance:
@@ -2679,18 +2713,27 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- Event arrival: {spe.sky_label}",
               *([f"- Site horizon: {spe.horizon_label}"] if spe.horizon_label else []),
               f"- Fluence folded (10 MeV–20 GeV × sky): {spe.sim_fluence_cm2:.1e} /cm²",
-              f"- **BFO event dose-equivalent: {spe.event_msv:.0f} mSv**",
-              f"- Skin event dose-equivalent: {skin_txt}",
+              f"- **BFO event dose-equivalent: {spe.event_msv:.0f} mSv{_spe_pm(spe)}**",
+              f"- Skin event dose-equivalent: {skin_txt}"
+              + (_spe_pm(spe, "skin") if spe.skin_msv is not None else ""),
               f"- Absorbed dose (BFO): {spe.event_mgy:.2f} mGy",
               f"- Mean quality factor (BFO, NASA/Cucinotta): {s['quality_factor']:.2f}",
               f"- 30-day BFO limit: {s['limit_mSv']:.0f} mSv "
               f"({s['fraction_of_limit'] * 100:.1f}% used)",
               f"- **Verdict: {s['verdict']}**",
-              f"- Spectrum-fit uncertainty (K2021 quoted, not propagated): "
-              + (f"±~{spe.spectrum_uncert * 100:.0f}%" if spe.spectrum_uncert
-                 else "n/a (legacy King spectrum)"),
+              f"- Spectrum-fit uncertainty (K2021, per-GLE dose-weighted, GLEs "
+              f"linear): "
+              + (f"±{_pct(spe.spectrum_uncert)} BFO"
+                 + (f" / ±{_pct(spe.skin_spectrum_uncert)} skin"
+                    if spe.skin_spectrum_uncert else "")
+                 + (f"; dose share below the 30 MeV fit range "
+                    f"{(spe.below_fit_fraction or 0):.1%} BFO / "
+                    f"{(spe.skin_below_fit_fraction or 0):.1%} skin")
+                 if spe.spectrum_uncert else "n/a (legacy King spectrum)"),
               f"- MC error (kernel statistics only): "
               + _pm(spe.rel_err, sep="±", unknown="n/a"),
+              "- Not in the ±: regolith floor albedo (kernel is a shell in vacuum), "
+              "sky-fraction choice",
               f"- Method: depth-resolved response-kernel fold (variance-reduced)"
               + (f"  ⚠ {spe.validity_note}" if spe.validity_note else "")]
 
