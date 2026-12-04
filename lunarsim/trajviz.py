@@ -328,6 +328,7 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     """
     from . import geometry
     from .bridge import ENV_INCLUDE
+    from .spec import regolith_layer_materials
     spec.validate()
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -358,6 +359,13 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         f"d:Ge/World/HLY = {world_hl:.1f} cm",
         f"d:Ge/World/HLZ = {world_hl:.1f} cm",
         'b:Ge/World/Invisible = "true"',
+        "",
+        # Regolith site: the environment include leaves RegolithL*/Material unset
+        # (TOPAS 3.9 has no string-to-string links), so every run must assign
+        # them before the include, exactly as bridge.build_run does.
+        f"# Regolith site ({spec.regolith_site})",
+        *(f's:Ge/RegolithL{i}/Material = "{m}"'
+          for i, m in enumerate(regolith_layer_materials(spec.regolith_site), 1)),
         "",
         geometry.build_geometry(spec),
         "",
