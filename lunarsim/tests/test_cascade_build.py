@@ -30,7 +30,7 @@ class CascadeRunFile(unittest.TestCase):
     def test_every_component_has_a_material(self):
         for spec in (_dome_spec(), replace(_dome_spec(), burial_depth_cm=0.0)):
             text = _no_comments(_params(self._build(spec)))
-            comps = set(re.findall(r"s:Ge/(\w+)/Type\s*=", text))
+            comps = set(re.findall(r"s:Ge/(\w+)/Type\s*=\s*\"(?!Group\")", text))
             mats = set(re.findall(r"s:Ge/(\w+)/Material\s*=", text))
             self.assertTrue({"RegolithL1", "RegolithL2", "RegolithL3"} <= comps)
             self.assertEqual(comps - mats, set(), spec)
@@ -44,6 +44,97 @@ class CascadeRunFile(unittest.TestCase):
                 line = f's:Ge/RegolithL{i}/Material = "{m}"'
                 self.assertEqual(text.count(line), 1, (site, line))
                 self.assertLess(text.index(line), inc)
+
+
+
+class CascadeSkySource(unittest.TestCase):
+    """The cascade fires the dose runs' inward hemisphere sky, not a TOPAS
+    Isotropic source (which emits outward from the centre of its component)."""
+
+    def _text(self, spec=None, **kw):
+        d = tempfile.mkdtemp()
+        return _no_comments(trajviz.build_cascade_run(spec or _dome_spec(), d, **kw).read_text())
+
+    def test_uses_gcr_block_beams(self):
+        text = self._text(n_histories=80)
+        self.assertNotIn("Isotropic", text)
+        self.assertNotIn("SkySource", text)
+        srcs = re.findall(r's:So/(GCR\d+)/Type\s*=\s*"Beam"', text)
+        self.assertEqual(len(srcs), 40)
+        hist = [int(n) for n in re.findall(r"i:So/GCR\d+/NumberOfHistoriesInRun\s*=\s*(\d+)", text)]
+        self.assertEqual(len(hist), 40)
+        self.assertTrue(70 <= sum(hist) <= 90, sum(hist))
+        self.assertIn('s:So/GCR0/BeamParticle = "proton"', text)
+
+    def test_beam_starts_outside_tracking_shells_and_inside_world(self):
+        spec = _dome_spec()
+        text = self._text(spec)
+        br = float(re.search(r"d:Ge/BeamRadius\s*=\s*([\d.]+)", text).group(1))
+        world = float(re.search(r"d:Ge/World/HLX\s*=\s*([\d.]+)", text).group(1))
+        self.assertGreater(br, max(trajviz._tracking_radii(spec)))
+        self.assertGreater(br, 990.0)               # regolith slab corners
+        self.assertGreater(world, br)
+
+    def test_horizon_masks_low_rings(self):
+        zen = lambda t: max(float(z) for z in re.findall(r"d:Ge/GAim\d+/RotY\s*=\s*([\d.]+)", t))
+        self.assertGreater(zen(self._text()), 60.0)
+        self.assertLessEqual(zen(self._text(horizon_deg=30)), 60.0)
+
+    def test_time_of_flight_scored(self):
+        text = self._text()
+        tags = set(re.findall(r'b:Sc/(\w+)/IncludeTimeOfFlight = "true"', text))
+        self.assertTrue(tags)
+        self.assertEqual(tags, set(re.findall(r's:Sc/(\w+)/Quantity\s*=\s*"PhaseSpace"', text)))
+
+
+class PhspParsing(unittest.TestCase):
+    HEADER = """TOPAS ASCII Phase Space
+
+Number of Original Histories: 3
+Columns of data are as follows:
+ 1: Position X [cm]
+ 2: Position Y [cm]
+ 3: Position Z [cm]
+ 4: Direction Cosine X
+ 5: Direction Cosine Y
+ 6: Energy [MeV]
+ 7: Weight
+ 8: Particle Type (in PDG Format)
+ 9: Flag to tell if Third Direction Cosine is Negative (1 means true)
+10: Flag to tell if this is the First Scored Particle from this History (1 means true)
+11: Time of Flight [ns]
+12: Event ID
+13: Track ID
+14: Parent ID
+"""
+
+    def _write(self, rows, header=True):
+        d = Path(tempfile.mkdtemp())
+        (d / "ps_T0.phsp").write_text("\n".join(" ".join(map(str, r)) for r in rows) + "\n")
+        if header:
+            (d / "ps_T0.header").write_text(self.HEADER)
+        return d
+
+    def test_header_columns_and_tof_order(self):
+        # one inward primary: crosses at r=800 (t=1), r=600 (t=2), then out at r=700 (t=9)
+        rows = [(0, 0, 700, 0, 0, 90, 1, 2212, 0, 0, 9.0, 4, 1, 0),
+                (0, 0, 800, 0, 0, 100, 1, 2212, 1, 1, 1.0, 4, 1, 0),
+                (0, 0, 600, 0, 0, 95, 1, 2212, 1, 0, 2.0, 4, 1, 0)]
+        d = self._write(rows)
+        self.assertEqual(trajviz.phsp_columns(d / "ps_T0.phsp"),
+                         {"tof": 10, "event": 11, "track": 12, "parent": 13})
+        (t,) = trajviz.load_tracks(d)
+        self.assertEqual([p[2] for p in t.pts], [800, 600, 700])
+        self.assertEqual(t.energy0, 100)
+        self.assertEqual(t.parent, 0)
+
+    def test_legacy_layout_without_header(self):
+        rows = [(0, 0, 600, 0, 0, 95, 1, 2212, 1, 0, 4, 1, 0),
+                (0, 0, 800, 0, 0, 100, 1, 2212, 1, 1, 4, 1, 0)]
+        d = self._write(rows, header=False)
+        (t,) = trajviz.load_tracks(d)
+        self.assertEqual([p[2] for p in t.pts], [800, 600])   # outside-in
+        self.assertEqual(t.energy0, 100)
 
 
 if __name__ == "__main__":

@@ -1398,7 +1398,7 @@ class TestCombinedThinWallRender(unittest.TestCase):
         orig_get = gui.default_runner.get
         gui.default_runner.get = lambda jid: job
         try:
-            return gui._poll(1, "fake")
+            return gui._poll(1, None, None, "fake")
         finally:
             gui.default_runner.get = orig_get
 

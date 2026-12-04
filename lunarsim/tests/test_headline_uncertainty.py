@@ -58,6 +58,8 @@ class Combine(unittest.TestCase):
         self.assertEqual(gui._gcr_pm(0.03, SimpleNamespace()), gui._pm(0.03))
         self.assertEqual(gui._gcr_pm(None, a), " (error n/a)")
         self.assertEqual(gui._gcr_pm(None, a, unknown=""), "")
+        # score cards: total only, no breakdown
+        self.assertEqual(gui._gcr_pm(0.03, a, brief=True), " ± 5.0%")
 
 
 if __name__ == "__main__":

@@ -783,19 +783,22 @@ def _pct(rel):
     return f"{rel:.1%}" if rel < 0.095 else f"{rel:.0%}"
 
 
-def _gcr_pm(mc, a, unknown=" (error n/a)"):
+def _gcr_pm(mc, a, unknown=" (error n/a)", brief=False):
     """Headline ± for a GCR dose: MC statistics (+) the solar-modulation phi
     uncertainty in quadrature, with the two parts named. Falls back to the MC
-    error alone when the assessment carries no phi term (older results)."""
+    error alone when the assessment carries no phi term (older results).
+    brief=True (score cards) gives the total only; the Dose Analysis tab and the
+    report keep the breakdown."""
     phi = getattr(a, "phi_rel_err", None)
     if mc is None:
         return unknown
     if phi is None:
         return _pm(mc)
-    return f"{_pm(headline_rel_err(mc, phi))} (MC {_pct(mc)}, φ {_pct(phi)})"
+    tot = _pm(headline_rel_err(mc, phi))
+    return tot if brief else f"{tot} (MC {_pct(mc)}, φ {_pct(phi)})"
 
 
-def _spe_pm(a, shell=None):
+def _spe_pm(a, shell=None, brief=False):
     """Headline ± for an SPE dose: kernel MC error (+) the K2021 spectrum-fit
     uncertainty in quadrature, with the parts named.
 
@@ -804,7 +807,8 @@ def _spe_pm(a, shell=None):
     comes from protons below the 30 MeV fit range, the ± is marked as a floor: that
     part is an extrapolation with no quoted error. shell None is the headline
     shell, "skin" the skin shell. Legacy King has no spectrum error, so it shows
-    the MC error alone."""
+    the MC error alone. brief=True (score cards) gives the total only, keeping the
+    "≥" floor mark when it applies."""
     p = "skin_" if shell == "skin" else ""
     u = getattr(a, f"{p}spectrum_uncert", None)
     mc = getattr(a, f"{p}rel_err", None)
@@ -813,7 +817,10 @@ def _spe_pm(a, shell=None):
     tot = headline_rel_err(mc, u) if mc is not None else u
     parts = f"spectrum {_pct(u)}" + (f", MC {_pct(mc)}" if mc is not None else "")
     below = getattr(a, f"{p}below_fit_fraction", None) or 0.0
-    if below >= SPE_EXTRAPOLATED_FRACTION:
+    floor = below >= SPE_EXTRAPOLATED_FRACTION
+    if brief:
+        return f" ≥ ±{_pct(tot)}" if floor else f" ± {_pct(tot)}"
+    if floor:
         return (f" ≥ ±{_pct(tot)} ({parts}; {below:.0%} of the dose is from protons "
                 "below the 30 MeV fit range, extrapolated)")
     return f" ± {_pct(tot)} ({parts})"
@@ -1056,9 +1063,12 @@ overview_panel = html.Div(id="panel-overview", children=[
                                    "display": "inline-flex", "alignItems": "center"},
                        inputStyle={"marginRight": "6px", "accentColor": ACCENT}),
     ]),
-    html.Div("Headless Monte-Carlo: launches GCR primaries onto this habitat and "
-             "traces the secondary shower through the shielding (no live viewer "
-             "needed). First run takes a few seconds.",
+    html.Div("Headless Monte-Carlo: ~100 GCR protons from the same inward sky the "
+             "dose runs use (parallel rays from 40 directions over the open sky, "
+             "horizon mask included), traced through the shielding and ground "
+             "with their secondary shower. Illustration only: the disc is sized "
+             "to the habitat and heavy ions are left out. First run takes a few "
+             "seconds.",
              style={"color": MUTED, "fontSize": "11px", "margin": "8px 0 4px"}),
     html.Div(id="cascade-status", style={"color": MUTED, "fontSize": "12px",
                                          # minHeight (not a fixed height): reserve one
@@ -1454,8 +1464,10 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
     State("burial-slider", "value"),
     State("regolith-site", "value"),
     State("cascade-dir", "data"),
+    State("horizon-select", "value"),
     prevent_initial_call=True)
-def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, burial, site, cascade_dir):
+def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, burial, site,
+             cascade_dir, horizon=None):
     spec = spec_from_inputs("habitat", shape, inner_r,
                             _layers_from_components(mats, ids, thks, active),
                             length, burial, site)
@@ -1471,7 +1483,8 @@ def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, buri
 
     # button: run a fresh headless cascade for this design
     try:
-        html_path = run_cascade(spec, n_histories=100, colour_by=colour_by)
+        html_path = run_cascade(spec, n_histories=100, colour_by=colour_by,
+                                horizon_deg=_horizon_deg(horizon))
     except Exception as exc:
         return no_update, no_update, html.Span(
             f"cascade failed: {str(exc)[-200:]}", style={"color": ACCENT})
@@ -1632,6 +1645,23 @@ def _lock_run_while_active(poll_disabled):
     return False, "▶  Evaluate protection"
 
 
+def _job_with_selected_spe(job, spe_event, spe_sky):
+    """View of a finished job with the SPE event/sky the selectors show NOW.
+
+    The SPE gate is a spec-only fold of the event spectrum against the shielded
+    depth kernel (no SPE Monte Carlo), so switching the design event or sky after
+    a run refolds instantly -- no rerun. The site horizon is kept from the job: it
+    also shaped the GCR source, so changing it does need a rerun. GCR-only jobs
+    (spe None) and selector values that are unset come back unchanged."""
+    if getattr(job, "spe", None) is None or spe_event is None:
+        return job
+    sc = _spe_scenario(spe_event, spe_sky)
+    sc = _dc_replace(sc, horizon_deg=job.spe.horizon_deg)
+    if sc == job.spe:
+        return job
+    return _dc_replace(job, spe=sc)
+
+
 @app.callback(
     Output("progress-bar", "style"), Output("status-line", "children"),
     Output("dose-metrics-body", "children"), Output("dose-analysis-body", "children"),
@@ -1639,12 +1669,14 @@ def _lock_run_while_active(poll_disabled):
     Output("report-store", "data"),
     Output("dose-overlay", "data"),
     Input("poll", "n_intervals"),
+    Input("spe-select", "value"), Input("spe-sky", "value"),
     State("job-store", "data"),
     prevent_initial_call=True)
-def _poll(_n, jid):
+def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     job = default_runner.get(jid) if jid else None
     if job is None:
         return no_update, no_update, no_update, no_update, True, no_update, no_update
+    job = _job_with_selected_spe(job, spe_event, spe_sky)
 
     bar = {"background": ACCENT, "height": "100%", "transition": "width .3s",
            "width": f"{job.progress * 100:.0f}%"}
@@ -2103,7 +2135,7 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
         card_assess = head
         score = head.annual_msv
         skin_rel = _eq_rel(job.result, skin=True)
-        rel_txt = _gcr_pm(skin_rel, head, unknown="") if skin_rel else ""
+        rel_txt = _gcr_pm(skin_rel, head, unknown="", brief=True) if skin_rel else ""
         qf_label = "ICRP-60 Q(L)"
         cmp_line = (f"NASA/Cucinotta Q conservative cross-check: "
                     f"{cmp_nasa.annual_msv:.1f} mSv/yr"
@@ -2355,7 +2387,7 @@ def _suit_metric_cards(a, job, calibrated):
     size_note = _thinwall_size_note(calibrated, _job_horizon(job))
     ad = job.spec.areal_density_gcm2()
     return [
-        _suit_score_card(a, _gcr_pm(a.rel_err, a),
+        _suit_score_card(a, _gcr_pm(a.rel_err, a, brief=True),
                          context=headline_flags(ad, "kernel", a.quality_factor),
                          size_note=size_note),
         metric_card("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.3g} mGy/h",
@@ -2397,7 +2429,7 @@ def _suit_analysis_body(a, job, calibrated):
 def _thinwall_metric_cards(a, job, calibrated):
     if _is_suit(job.spec):
         return _suit_metric_cards(a, job, calibrated)
-    rel_txt = _gcr_pm(a.rel_err, a)
+    rel_txt = _gcr_pm(a.rel_err, a, brief=True)
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
@@ -2462,7 +2494,7 @@ def _spe_score_card(a):
     verdict = a.verdict("nasa_30day")
     colour = VERDICT_COLOUR.get(verdict, METRIC)
     frac = a.fraction_of("nasa_30day") * 100
-    rel = _spe_pm(a)
+    rel = _spe_pm(a, brief=True)
     if a.calibrated:
         verdict_line = (f"{verdict} · {frac:.0f}% of the "
                         f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv 30-day BFO limit")

@@ -258,6 +258,36 @@ class TestSpectrumUncertaintyDisplay(unittest.TestCase):
         self.assertTrue(gui._spe_pm(ex).startswith(" ≥ ±21% (spectrum 21%, MC 0.7%; 25%"))
         king = dataclasses.replace(a, spectrum_uncert=None)
         self.assertEqual(gui._spe_pm(king), gui._pm(0.007))
+        # score cards: total only; the floor mark survives
+        self.assertEqual(gui._spe_pm(a, brief=True), " ± 21%")
+        self.assertEqual(gui._spe_pm(ex, brief=True), " ≥ ±21%")
+
+    def test_selector_change_refolds_without_rerun(self):
+        try:
+            from lunarsim import gui
+        except ImportError:
+            self.skipTest("dash not installed")
+        import dataclasses
+        from lunarsim.jobs import Job
+        SPE_SCENARIOS = gui.SPE_SCENARIOS
+        spe = dataclasses.replace(WORST_CASE_SPE, horizon_deg=20.0)
+        job = Job(id="j", spec=self.result.spec, tier=None, target_rel_err=0.05,
+                  max_batches=1, spe=spe, combined=True)
+        ev = next(k for k, v in SPE_SCENARIOS.items() if v.event != spe.event)
+        view = gui._job_with_selected_spe(job, ev, "1.0")
+        self.assertEqual(view.spe.event, SPE_SCENARIOS[ev].event)
+        self.assertEqual(view.spe.sky_fraction, 1.0)
+        self.assertEqual(view.spe.horizon_deg, 20.0)   # horizon kept from the run
+        self.assertIs(job.spe, spe)                     # the stored job is untouched
+        self.assertIsNot(view, job)
+        # GCR-only jobs and unset selectors pass through
+        self.assertIs(gui._job_with_selected_spe(dataclasses.replace(job, spe=None),
+                                                 ev, "1.0").spe, None)
+        self.assertIs(gui._job_with_selected_spe(job, None, None), job)
+        # the refolded dose follows the new event
+        a0 = dosimetry.assess_spe(self.result, job.spe)
+        a1 = dosimetry.assess_spe(self.result, view.spe)
+        self.assertNotAlmostEqual(a0.event_msv, a1.event_msv, places=3)
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,12 +3,17 @@
 The live OpenGL/Qt viewers are unusable on WSL2 (GLX context creation fails on
 WSLg; Qt segfaults). Instead we capture particle crossings with TOPAS's built-in
 PhaseSpace scorer on a set of concentric tracking shells, reconstruct each track
-as a polyline (grouped by event+track, ordered by radius), and draw the habitat +
+as a polyline (grouped by event+track, ordered by time of flight), and draw the habitat +
 tracks with Plotly. The result is an interactive HTML file the student opens in a
 browser -- no X server, no Qt, no rebuild -- and the same figure embeds in the
 Dash GUI.
 
-Pipeline:  spec -> bridge.write_traj_run -> TOPAS (headless) -> ps_*.phsp
+The primaries come from the SAME inward sky source the dose runs use
+(make_source.gcr_block: an upper hemisphere of parallel-ray discs aimed at the
+habitat, solid-angle ring weights, optional site horizon), here with GCR protons
+only and a disc sized to the habitat so most of the few drawn rays hit it.
+
+Pipeline:  spec -> build_cascade_run -> TOPAS (headless) -> ps_*.phsp
            -> load_tracks -> build_figure -> HTML / Dash.
 """
 from __future__ import annotations
@@ -52,53 +57,97 @@ class Track:
     colour: str
     pdg: int
     parent: int
-    energy0: float                      # KE [MeV] at outermost crossing
-    pts: list = field(default_factory=list)   # [(x, y, z, r)] sorted by radius
+    energy0: float                      # KE [MeV] at the first crossing
+    pts: list = field(default_factory=list)   # [(x, y, z, r)] in flight order
+
+
+# 0-based column of each optional field, keyed by the .header label. Without a
+# header we assume the pre-TOF layout (Event/Track/Parent at 10/11/12).
+_OPTIONAL_COLS = {"Time of Flight": "tof", "Event ID": "event",
+                  "Track ID": "track", "Parent ID": "parent"}
+_LEGACY_COLS = {"event": 10, "track": 11, "parent": 12}
+
+
+def phsp_columns(path) -> dict:
+    """Optional-column positions from the TOPAS .header next to an ASCII phsp.
+
+    TOPAS documents WHICH optional columns exist but not their order, so read the
+    header TOPAS writes (" 11: Time of Flight [ns]" ...) instead of hard-coding
+    it. Falls back to the Event/Track/Parent-only layout when there is no header."""
+    hdr = Path(path).with_suffix(".header")
+    cols = {}
+    try:
+        text = hdr.read_text()
+    except OSError:
+        return dict(_LEGACY_COLS)
+    for line in text.splitlines():
+        num, _, label = line.strip().partition(":")
+        if not num.isdigit():
+            continue
+        for key, name in _OPTIONAL_COLS.items():
+            if label.strip().startswith(key):
+                cols[name] = int(num) - 1
+    return cols if {"event", "track", "parent"} <= cols.keys() else dict(_LEGACY_COLS)
 
 
 def parse_phsp(path: Path):
-    """Yield (x, y, z, energy, pdg, event, track, parent) from a TOPAS ASCII phsp."""
+    """Yield (x, y, z, energy, pdg, event, track, parent, tof) from a TOPAS ASCII
+    phsp; tof [ns] is None when the file has no Time-of-Flight column."""
+    cols = phsp_columns(path)
+    need = max(cols.values()) + 1
+    it = cols.get("tof")
+    ie, itr, ip = cols["event"], cols["track"], cols["parent"]
     with open(path) as fh:
         for line in fh:
             c = line.split()
-            if len(c) < 13:
+            if len(c) < need:
                 continue
             try:
                 x, y, z = float(c[0]), float(c[1]), float(c[2])
                 energy = float(c[5])
                 pdg = int(c[7])
-                event, track, parent = int(c[10]), int(c[11]), int(c[12])
+                event, track, parent = int(c[ie]), int(c[itr]), int(c[ip])
+                tof = float(c[it]) if it is not None else None
             except ValueError:
                 continue
-            yield x, y, z, energy, pdg, event, track, parent
+            yield x, y, z, energy, pdg, event, track, parent, tof
 
 
 def load_tracks(run_dir, pattern="ps_*.phsp",
                 min_energy_mev: float = 1.0,
                 drop_neutrinos: bool = True) -> list[Track]:
-    """Merge every phsp in run_dir into reconstructed Track polylines."""
+    """Merge every phsp in run_dir into reconstructed Track polylines.
+
+    Track IDs are unique within a Geant4 event and TOPAS fires one primary from
+    every source in the same event (measured: two Beam sources -> event 0 holds
+    both, TrackIDs 1 and 2), so (event, track) identifies a track even with the
+    40-disc sky source. Points are ordered by time of flight: an inward slant ray
+    crosses a hemisphere shell twice (in and out), so radius is no order. Files
+    without a TOF column fall back to the old outside-in radius order."""
     run_dir = Path(run_dir)
     raw: dict[tuple[int, int], dict] = {}
     for f in sorted(glob(str(run_dir / pattern))):
-        for x, y, z, energy, pdg, event, track, parent in parse_phsp(f):
+        for x, y, z, energy, pdg, event, track, parent, tof in parse_phsp(f):
             if drop_neutrinos and pdg in _NEUTRINOS:
                 continue
             key = (event, track)
             r = math.sqrt(x * x + y * y + z * z)
             d = raw.setdefault(key, {"pdg": pdg, "parent": parent, "pts": []})
-            d["pts"].append((x, y, z, r, energy))
+            d["pts"].append((x, y, z, r, energy, tof))
 
     tracks: list[Track] = []
     for (event, track), d in raw.items():
-        pts = sorted(d["pts"], key=lambda p: p[3])      # by radius
-        # outermost crossing energy = energy at the largest radius point
-        e0 = max(d["pts"], key=lambda p: p[3])[4]
+        if all(p[5] is not None for p in d["pts"]):
+            pts = sorted(d["pts"], key=lambda p: p[5])  # flight order
+        else:
+            pts = sorted(d["pts"], key=lambda p: -p[3])  # legacy: outside-in
+        e0 = pts[0][4]                                  # energy at first crossing
         if e0 < min_energy_mev:
             continue
         label, colour = _classify(d["pdg"])
         tracks.append(Track(
             particle=label, colour=colour, pdg=d["pdg"], parent=d["parent"],
-            energy0=e0, pts=[(x, y, z, r) for (x, y, z, r, _e) in pts]))
+            energy0=e0, pts=[(x, y, z, r) for (x, y, z, r, _e, _t) in pts]))
     return tracks
 
 
@@ -121,7 +170,7 @@ def _polyline(tracks):
     return xs, ys, zs
 
 
-# primaries = incoming GCR rays (ParentID 0); secondaries = shower born in walls
+# primaries = GCR rays from the inward sky (ParentID 0); secondaries = shower born in walls or ground
 _PRIMARY_HEX = "#ff5544"
 _SECONDARY_HEX = "#5aa9e6"
 
@@ -133,7 +182,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
 
     colour_by : "family" colours by particle type (proton/neutron/...), with
                 primaries drawn bold/solid and secondaries thin/translucent.
-                "origin" colours by where the track came from -- red = incoming
+                "origin" colours by where the track came from -- red = sky
                 GCR primary, blue = secondary created in the shielding.
     show      : "all" | "primary" | "secondary" -- which tracks to draw.
     """
@@ -165,9 +214,9 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
 
     if colour_by == "origin":
         # two legend entries: incoming GCR vs shielding-born secondaries
-        groups = [("primary (incoming GCR)", _PRIMARY_HEX, 5, 1.0,
+        groups = [("GCR primary (from sky)", _PRIMARY_HEX, 5, 1.0,
                    [t for t in tracks if is_primary(t)]),
-                  ("secondary (born in shield)", _SECONDARY_HEX, 2, 0.5,
+                  ("secondary (born in shield or ground)", _SECONDARY_HEX, 2, 0.5,
                    [t for t in tracks if not is_primary(t)])]
         for name, hexc, width, alpha, grp in groups:
             if not grp:
@@ -248,9 +297,29 @@ def write_html(run_dir, out=None, spec=None, title=None,
 # Run generation:  spec -> headless PhaseSpace cascade run
 # ----------------------------------------------------------------------
 # The live OpenGL/Qt viewers are dead on WSL2, so we capture the cascade with
-# PhaseSpace scorers on concentric tracking shells and a SINGLE isotropic source
-# (one source => globally-unique event IDs => tracks group cleanly by event+track;
-# the 40-disc dosimetry source resets event IDs per disc and cannot be grouped).
+# PhaseSpace scorers on concentric tracking shells. The primaries come from the
+# dose runs' own inward sky (make_source.gcr_block); before 2026-12-04 this was a
+# TOPAS "Isotropic" source, which emits from the CENTRE of its component -- a
+# point at the origin firing outward -- so the "incoming" rays were not.
+
+# Cascade sky: VIS_TIER's 5 rings x 8 azimuths, on the dose runs' 14 m sky dome
+# (or farther for a large design). The disc is the habitat's enclosing radius
+# plus 15%: the dose run's 9 m disc exists for lateral regolith equilibrium, but
+# with ~100 drawn primaries it would put most of them into bare ground.
+_CASCADE_RINGS, _CASCADE_AZIMUTH = 5, 8
+_CASCADE_BEAM_RADIUS = 1400.0
+_CASCADE_SPOT_FACTOR, _CASCADE_SPOT_MIN = 1.15, 150.0
+
+
+def _cascade_beam(spec) -> tuple[float, float]:
+    """(beam_radius, beam_spot) [cm] of the cascade sky. The disc start points sit
+    at >= beam_radius from the origin, so keeping beam_radius past both the design
+    and the regolith slab's corners (~990 cm) keeps every start in vacuum."""
+    from . import geometry
+    enclose = geometry._enclosing_radius_cm(spec)
+    spot = max(_CASCADE_SPOT_MIN, _CASCADE_SPOT_FACTOR * enclose)
+    radius = max(_CASCADE_BEAM_RADIUS, 1.3 * enclose + 200.0)
+    return radius, spot
 
 
 def _make_source_module():
@@ -281,6 +350,7 @@ def _phasespace(tag: str, surface: str) -> str:
             f'b:Sc/{tag}/IncludeEventID = "true"\n'
             f'b:Sc/{tag}/IncludeTrackID = "true"\n'
             f'b:Sc/{tag}/IncludeParentID = "true"\n'
+            f'b:Sc/{tag}/IncludeTimeOfFlight = "true"\n'
             f's:Sc/{tag}/IfOutputFileAlreadyExists = "Overwrite"\n')
 
 
@@ -312,22 +382,28 @@ def _tracking_radii(spec) -> list[float]:
 
 
 def _cascade_sky_radius(spec) -> float:
-    """Radius of the sky-source shell: outside the design's full enclosing extent so
-    the source surface never intersects the (possibly buried) structure."""
+    """Outer reach of the tracking shells: past the design's full enclosing extent
+    (so no shell intersects a buried structure) and inside the sky-source dome."""
     from . import geometry
-    return max(900.0, geometry._enclosing_radius_cm(spec) * 2.0)
+    enclose = geometry._enclosing_radius_cm(spec)
+    beam_radius, _ = _cascade_beam(spec)
+    return min(max(900.0, enclose * 2.0), beam_radius - 100.0)
 
 
 def build_cascade_run(spec, run_dir, n_histories: int = 120,
-                      phi_mv: float = 400.0, seed: int = 1) -> Path:
+                      phi_mv: float = 400.0, seed: int = 1,
+                      horizon_deg: float = 0.0) -> Path:
     """Write a self-contained headless PhaseSpace cascade run for `spec`.
 
     Reuses geometry.build_geometry (walls + phantom), adds concentric vacuum
-    tracking shells + a single isotropic GCR proton source on a sky shell, and a
-    PhaseSpace scorer on every tracking shell and wall layer. Returns run.txt path.
+    tracking shells, the dose runs' inward GCR proton sky (gcr_block: parallel-ray
+    discs over the upper hemisphere, solid-angle ring weights, optional horizon
+    mask), and a PhaseSpace scorer on every tracking shell and wall layer.
+    n_histories is the approximate total (spread over the 40 discs).
+    Returns the cascade.txt path.
     """
     from . import geometry
-    from .bridge import ENV_INCLUDE
+    from .bridge import ENV_INCLUDE, _world_half_cm
     from .spec import regolith_layer_materials
     spec.validate()
     run_dir = Path(run_dir)
@@ -335,17 +411,20 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     shutil.copy(ENV_INCLUDE, run_dir / "lunar_environment.txt")
 
     ms = _make_source_module()
-    energies, weights = ms.gcr_spectrum(phi_mv)
-    spectrum = "\n".join(ms._spectrum_block("Sky", energies, weights)).replace("    ", "")
-
-    sky = _cascade_sky_radius(spec)          # clears the full (possibly buried) extent
-    world_hl = sky + 250.0
+    beam_radius, beam_spot = _cascade_beam(spec)
+    n_src = _CASCADE_RINGS * _CASCADE_AZIMUTH
+    per_source = max(1, round(n_histories / n_src))
+    sky_src = ms.gcr_block(_CASCADE_RINGS, _CASCADE_AZIMUTH, phi_mv, per_source,
+                           particle="proton", beam_radius=beam_radius,
+                           beam_spot=beam_spot, ring_weights="solidangle",
+                           horizon_deg=float(horizon_deg or 0.0))
+    world_hl = _world_half_cm(spec, beam_radius, beam_spot)
     radii = _tracking_radii(spec)
 
     parts: list[str] = [
         f"# Headless PhaseSpace cascade run -- design: {spec.name}",
         f"# walls={[(w.material, w.thickness_cm) for w in spec.walls]}  "
-        f"phi={phi_mv} MV  histories={n_histories}",
+        f"phi={phi_mv} MV  histories~{per_source * n_src}  horizon={horizon_deg or 0:g} deg",
         "",
         f"i:Ts/Seed = {seed}",
         "i:Ts/NumberOfThreads = 1",
@@ -369,19 +448,12 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         "",
         geometry.build_geometry(spec),
         "",
-        "# --- sky source surface (upper hemisphere, 2pi lunar sky) ---",
-        _shell("SkySource", sky, half_thick=0.5),
-        "",
         "# --- concentric vacuum tracking shells ---",
     ]
     for i, r in enumerate(radii):
         parts.append(_shell(f"T{i}", r))
-    parts.append("\n# --- single isotropic GCR proton source ---")
-    parts.append('s:So/Sky/Type = "Isotropic"')
-    parts.append('s:So/Sky/Component = "SkySource"')
-    parts.append('s:So/Sky/BeamParticle = "proton"')
-    parts.append(spectrum.strip())
-    parts.append(f"i:So/Sky/NumberOfHistoriesInRun = {n_histories}")
+    parts.append("\n# --- inward GCR proton sky (the dose runs' gcr_block) ---")
+    parts.append(sky_src)
     parts.append("\n# --- PhaseSpace scorers (tracking shells + wall layers) ---")
     for i in range(len(radii)):
         parts.append(_phasespace(f"T{i}", f"T{i}/AnySurface"))
@@ -396,7 +468,8 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
 
 def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.0,
                 seed: int = 1, open_html: bool = False,
-                colour_by: str = "family", show: str = "all") -> Path:
+                colour_by: str = "family", show: str = "all",
+                horizon_deg: float = 0.0) -> Path:
     """End-to-end: build + run (headless) + render the cascade HTML for `spec`.
 
     Returns the path to cascade.html (open it in a browser; also embeds in Dash
@@ -407,7 +480,8 @@ def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.
     if run_dir is None:
         run_dir = TOPAS_ROOT / f"cascade_{spec.name}"
     run_dir = Path(run_dir)
-    param_file = build_cascade_run(spec, run_dir, n_histories, phi_mv, seed)
+    param_file = build_cascade_run(spec, run_dir, n_histories, phi_mv, seed,
+                                   horizon_deg=horizon_deg)
 
     env = dict(os.environ, TOPAS_G4_DATA_DIR=G4)
     proc = subprocess.run([str(TOPAS_BIN), param_file.name], cwd=run_dir,
@@ -440,11 +514,13 @@ if __name__ == "__main__":
                    help="sky primaries to launch (more = denser cascade, slower)")
     p.add_argument("--phi", type=float, default=400.0, help="solar modulation [MV]")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--horizon", type=float, default=0.0,
+                   help="horizon-mask elevation [deg] (sky below it is blocked)")
     p.add_argument("--colour-by", choices=("family", "origin"), default="family",
                    help="family = colour by particle (primaries bold, secondaries "
-                        "faint); origin = red incoming GCR vs blue secondaries")
+                        "faint); origin = red sky GCR vs blue secondaries")
     p.add_argument("--show", choices=("all", "primary", "secondary"), default="all",
-                   help="draw all tracks, only incoming primaries, or only the shower")
+                   help="draw all tracks, only sky primaries, or only the shower")
     p.add_argument("--open", action="store_true",
                    help="open the HTML in a browser when done")
     p.add_argument("--no-run", action="store_true",
@@ -476,7 +552,8 @@ if __name__ == "__main__":
                   f"(r={spec.inner_radius_cm:.0f} cm, {args.histories} primaries)...")
             html = run_cascade(spec, n_histories=args.histories, phi_mv=args.phi,
                                seed=args.seed, open_html=args.open,
-                               colour_by=args.colour_by, show=args.show)
+                               colour_by=args.colour_by, show=args.show,
+                               horizon_deg=args.horizon)
         ts = load_tracks(html.parent)
         print(f"\nDONE -> {html}")
         print(f"  {len(ts)} tracks: {dict(Counter(t.particle for t in ts))}")
