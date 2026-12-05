@@ -141,6 +141,8 @@ def load_tracks(run_dir, pattern="ps_*.phsp",
             pts = sorted(d["pts"], key=lambda p: p[5])  # flight order
         else:
             pts = sorted(d["pts"], key=lambda p: -p[3])  # legacy: outside-in
+        # a layer interface is scored by both layers' AnySurface: drop the twin
+        pts = [p for i, p in enumerate(pts) if i == 0 or p[:3] != pts[i - 1][:3]]
         e0 = pts[0][4]                                  # energy at first crossing
         if e0 < min_energy_mev:
             continue
@@ -252,18 +254,38 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
                 shown_legend = True
 
     rng = (spec.outer_radius_cm * 1.15) if spec is not None else 500
+    floor = -_GROUND_VIEW_FRAC * rng
+    for z, name in _REGOLITH_PLANES:
+        if z >= floor:
+            _add_ground_plane(fig, go, z, rng, name)
     fig.update_layout(
         title=title or "Habitat radiation cascade (GCR primaries + secondaries)",
         scene=dict(
             xaxis=dict(title="x [cm]", range=[-rng, rng]),
             yaxis=dict(title="y [cm]", range=[-rng, rng]),
-            zaxis=dict(title="z [cm]", range=[0, rng]),
+            zaxis=dict(title="z [cm]", range=[floor, rng]),
             aspectmode="data",
             camera=dict(eye=dict(x=1.7, y=1.7, z=1.1)),  # pulled back so it fits
             bgcolor="#0d0d0f"),
         paper_bgcolor="#0d0d0f", font_color="#dddddd",
         legend=dict(itemsizing="constant"))
     return fig
+
+
+# Regolith layer boundaries in lunar_environment.txt (z of each top face, cm);
+# the cascade scores crossings there, so ground tracks are polylines through them.
+_REGOLITH_PLANES = ((0.0, "regolith surface"), (-22.0, "regolith 22 cm"),
+                    (-71.0, "regolith 71 cm"), (-300.0, "regolith 300 cm"))
+_GROUND_VIEW_FRAC = 0.5          # view extends this fraction of the range below z=0
+
+
+def _add_ground_plane(fig, go, z: float, half: float, name: str):
+    """Faint square at a regolith layer boundary (one legend entry for all)."""
+    fig.add_trace(go.Mesh3d(
+        x=[-half, half, half, -half], y=[-half, -half, half, half], z=[z] * 4,
+        i=[0, 0], j=[1, 2], k=[2, 3], opacity=0.12 if z == 0 else 0.06,
+        color="#b08a5a", name="regolith layers", legendgroup="regolith",
+        showlegend=(z == 0.0), hovertext=name, hoverinfo="text"))
 
 
 def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24):
@@ -459,6 +481,10 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         parts.append(_phasespace(f"T{i}", f"T{i}/AnySurface"))
     for i, wname in enumerate(geometry.wall_component_names(spec)):
         parts.append(_phasespace(f"W{i}", f"{wname}/AnySurface"))
+    # ground part of the shower: crossings of the regolith layer boundaries
+    # (z = 0, -22, -71, -300 cm; the component boxes come from the include)
+    for i in (1, 2, 3):
+        parts.append(_phasespace(f"G{i}", f"RegolithL{i}/AnySurface"))
     parts.append("\nincludeFile = lunar_environment.txt\n")
 
     param_file = run_dir / "cascade.txt"

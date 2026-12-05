@@ -80,6 +80,18 @@ class CascadeSkySource(unittest.TestCase):
         self.assertGreater(zen(self._text()), 60.0)
         self.assertLessEqual(zen(self._text(horizon_deg=30)), 60.0)
 
+    def test_regolith_layers_scored(self):
+        text = self._text()
+        for i in (1, 2, 3):
+            self.assertIn(f's:Sc/G{i}/Surface = "RegolithL{i}/AnySurface"', text)
+
+    def test_figure_shows_ground(self):
+        d = Path(tempfile.mkdtemp())
+        fig = trajviz.build_figure(d, spec=_dome_spec())
+        lo, hi = fig.layout.scene.zaxis.range
+        self.assertLess(lo, 0)
+        self.assertTrue(any(t.name == "regolith layers" for t in fig.data))
+
     def test_time_of_flight_scored(self):
         text = self._text()
         tags = set(re.findall(r'b:Sc/(\w+)/IncludeTimeOfFlight = "true"', text))
