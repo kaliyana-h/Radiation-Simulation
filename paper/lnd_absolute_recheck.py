@@ -177,6 +177,9 @@ def run_point(key: str, args) -> dict:
     cc = jobs.run_composition(spec, tier=FULL_RUN, target_rel_err=args.rel_err,
                               min_batches=args.min_batches, max_batches=args.max_batches,
                               converge_on="skin",
+                              # None (= plain beam) unless a caller such as
+                              # paper/validation_suite passes the production bias
+                              source_bias=getattr(args, "source_bias", None),
                               seed_offset=getattr(args, "seed_offset", 0))
     if not cc.ok:
         print(f"     RUN FAILED (returncode={cc.returncode}). log tail:\n{cc.log_tail}")
