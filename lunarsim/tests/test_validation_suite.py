@@ -66,6 +66,16 @@ class Rows(unittest.TestCase):
         sw.value, sw.sigma = 2.6, 0.01
         self.assertEqual(V.finish(sw, V.BASELINES).verdict, "WARN")      # soft band
 
+    def test_mc_qbar_rows_carry_sigma(self):
+        # MC Q-bar drift is judged by z, not the 0.5% deterministic-fold threshold
+        rows = {r.key: V.finish(r, V.BASELINES) for r in V.rows_phi54(
+            {400.0: dict(self._phi(211.6, 0.024), qbar=2.339)})}
+        self.assertTrue(rows["phi54.Q400"].drift.startswith("stable"))
+        raw = {"si_charged_ugy_h": 8.93, "si_charged_rel_err": 0.018,
+               "si_doseeq_charged_usv_h": 8.93 * 3.663, "si_doseeq_charged_rel_err": 0.03}
+        q = next(V.finish(r, V.BASELINES) for r in V.rows_lnd(raw) if r.key == "lnd.q_charged")
+        self.assertTrue(q.drift.startswith("stable"))
+
     def test_phi54_partial(self):
         rows = V.rows_phi54({650.0: self._phi(159.6)})
         self.assertEqual([r.key for r in rows], ["phi54.E650"])

@@ -83,13 +83,13 @@ BASELINES = {
     "kernel.E19": (184.3, None, "2026-11-25", "kernel E@19 after 45 cm spot regen"),
     "spe.feb_bfo": (44.1, None, "2026-12-02", "laptop fold = PC GUI 44"),
     "phi54.D400": (0.250, 0.03, "2026-12-02", "PC GUI 200 mm dome"),
-    "phi54.Q400": (2.29, None, "2026-12-02", "PC GUI 200 mm dome"),
+    "phi54.Q400": (2.29, 0.03, "2026-12-02", "PC GUI 200 mm dome"),
     "phi54.E400": (207.9, 0.03, "2026-11-17", "phi sweep (plain beam)"),
     "phi54.E650": (159.6, 0.03, "2026-11-17", "phi sweep"),
     "phi54.E1100": (107.7, 0.03, "2026-11-17", "phi sweep"),
     "phi54.swing": (1.93, 0.02, "2026-11-17", "phi sweep"),
     "lnd.si_charged": (8.48, 0.03, "2026-11-26", "bare3m seed 0 (0.83x)"),
-    "lnd.q_charged": (3.80, None, "2026-11-26", "bare3m seed 0"),
+    "lnd.q_charged": (3.80, 0.03, "2026-11-26", "bare3m seed 0"),
     "crater.q0": (5.01, None, "2026-10-16", "per-element LET fold"),
     "crater.q20": (2.55, None, "2026-10-16", "per-element LET fold"),
 }
@@ -151,7 +151,7 @@ def judge(value, sigma, ref, ref_sigma=None, band=None, soft=False):
     slack = 2.0 * (sigma or 0.0) / ref
     inside = (lo - slack) <= ratio <= (hi + slack)
     v = "PASS" if inside else ("WARN" if soft else "FAIL")
-    return v, f"{ratio:.3f}x  [{lo:g}-{hi:g}]"
+    return v, f"{ratio:.3f}x  [{lo:.3g}-{hi:.3g}]"
 
 
 def drift(value, sigma, base, base_rel):
@@ -224,8 +224,11 @@ def rows_phi54(raws: dict) -> list:
         out.append(Row("phi54.D400", "oltaris54", "D (skin) phi400 vs OLTARIS TOTAL",
                        r4["D_mgy_day"], sigma=_mc_sigma(r4, "D_mgy_day", "rel_err"),
                        unit="mGy/d", ref=OLTARIS_D_MGY_DAY, band=OLTARIS_BAND, stamp=st))
+        # Q-bar = H/D from the same histories: errors are correlated, so the
+        # dose-equivalent rel_err is a conservative (upper) bound on Q-bar's.
         out.append(Row("phi54.Q400", "oltaris54", "Q-bar phi400 vs OLTARIS",
-                       r4["qbar"], ref=OLTARIS_QBAR, band=OLTARIS_BAND, stamp=st))
+                       r4["qbar"], sigma=_mc_sigma(r4, "qbar"), ref=OLTARIS_QBAR,
+                       band=OLTARIS_BAND, stamp=st))
     for phi in (400.0, 650.0, 1100.0):
         r = raws.get(phi)
         if r:
@@ -253,7 +256,9 @@ def rows_lnd(raw: dict) -> list:
                ref=LND_CHARGED_SI[0], ref_sigma=LND_CHARGED_SI[1], stamp=st)]
     h, d = raw.get("si_doseeq_charged_usv_h"), ch
     q = h / d if (h is not None and d) else None
+    q_rel = raw.get("si_doseeq_charged_rel_err") or rel      # conservative, as Q-bar
     out.append(Row("lnd.q_charged", "lnd", "Si charged <Q> vs LND", q,
+                   sigma=None if q is None or q_rel is None else q * q_rel,
                    ref=LND_QBAR_CHARGED[0], ref_sigma=LND_QBAR_CHARGED[1], stamp=st))
     out.append(Row("lnd.si_neutral", "lnd", "Si neutral (reported, NOT gated)",
                    raw.get("si_neutral_ugy_h"), unit="uGy/h Si", stamp=st,
