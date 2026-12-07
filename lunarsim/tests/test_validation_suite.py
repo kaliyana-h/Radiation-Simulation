@@ -131,6 +131,32 @@ class Specs(unittest.TestCase):
         self.assertIsNone(V._bias(V.phi54_spec(), argparse.Namespace(source="plain")))
 
 
+class XCheck(unittest.TestCase):
+    def test_like_target_rows(self):
+        k = {"Q50skin": 2.02, "Q50sphere": 1.875}
+        f = {"git": "g", "qbar": 2.30, "eq_rel_err": 0.016,
+             "qbar_phantom": 1.907, "phantom_eq_rel_err": 0.069}
+        rows = {r.key: V.finish(r, {}) for r in V.rows_xcheck(k, f)}
+        self.assertEqual(rows["xcheck.q_sphere"].verdict, "PASS")
+        self.assertTrue(rows["xcheck.q_skin"].verdict.startswith("KNOWN-"))
+        self.assertIn("0.878x", rows["xcheck.q_skin"].compare)
+
+    def test_old_steps_degrade(self):
+        self.assertEqual(V.rows_xcheck(None, {"qbar": 2.3}), [])
+        old_flood = {"qbar": 2.30, "eq_rel_err": 0.016}        # pre-2026-12-07 phi54
+        self.assertEqual([r.key for r in V.rows_xcheck({"Q50skin": 2.02,
+                          "Q50sphere": 1.875}, old_flood)], ["xcheck.q_skin"])
+        self.assertEqual(V.rows_xcheck({"Q50": 1.81}, old_flood), [])  # old kernel.json
+        self.assertEqual([r.key for r in V.rows_kernel(
+            {"E19": 1, "D50": 0.25, "Q50": 1.81})], ["kernel.E19", "kernel.D50", "kernel.Q50"])
+
+    def test_kernel_step_records_targets(self):
+        raw = V.step_kernel(argparse.Namespace())
+        self.assertAlmostEqual(raw["Q50"], 1.8111, places=3)
+        self.assertGreater(raw["Q50skin"], raw["Q50sphere"])
+        self.assertGreater(raw["Q50sphere"], raw["Q50"])
+
+
 class RunResume(unittest.TestCase):
     def test_run_writes_resumes_and_reports(self):
         calls = []

@@ -8,7 +8,8 @@ Benchmarks (step = one resumable unit, one JSON each under the output dir)
 -------------------------------------------------------------------------
 fast (deterministic folds, seconds, laptop or PC):
   kernel     thin-wall GCR kernel: E @19 g/cm2 Al (gate side), D and Q-bar @50 vs
-             OLTARIS lunar-surface TOTAL (0.296 mGy/d, <Q> 2.16)
+             OLTARIS lunar-surface TOTAL (0.296 mGy/d, <Q> 2.16); also the skin-shell
+             and volume-mean sphere Q-bar for the kernel/flood like-target cross-check
   spe        Feb-1956 BFO in the 200 mm Al dome (r 2.5 m) by K2021 kernel fold
   phi_field  free-field proton-flux swing 400 -> 1100 MV (source wiring check)
   crater     <Q>(Al depth) re-fold of EXISTING let_harness runs (no new MC) vs
@@ -17,6 +18,11 @@ MC (PC, hours):
   phi54      3 m dome, 20 cm Al (54 g/cm2) at phi 400/650/1100 on the production
              GUI path: D, Q-bar vs OLTARIS; E; solar-min:max swing vs the free-space
              1.9-2.26x UPPER-bound band
+  xcheck     (no new MC) kernel vs flood Q-bar on LIKE targets, from the kernel and
+             phi54@400 steps: kernel sphere vs flood phantom (should agree), kernel
+             skin shell vs flood skin lining (KNOWN: the kernel has no regolith albedo).
+             Do NOT compare kernel organ-effective Q-bar with the flood lining: they
+             are different targets (paper/qbar_breakdown.py, 2026-12-07)
   lnd        bare3m (0.5 cm Al, R 300, 300 um Si detector): Si charged dose vs LND
              10.2 +- 1.1 uGy/h, charged <Q> vs 4.3 +- 0.7 (Zhang 2020)
   buried     buried-habitat skin E at a subset of overhead depths (self-regression
@@ -105,7 +111,11 @@ KNOWN = {
     "lnd.si_charged": "documented low systematic, 4-run pooled 0.84x (2026-12-07; also 0.88x OLTARIS at depth)",
     "crater.q20": "documented mild deep <Q> undershoot (cross-code/geometry)",
     "phi54.D400": "documented ~0.85-0.89x OLTARIS absorbed",
+    "xcheck.q_skin": ("kernel world has no regolith (no lunar albedo); flood lining H/He "
+                      "Q is higher, neutron-lineage share of H 0.58 (qbar_breakdown v1, "
+                      "2026-12-07: 0.878x at 50)"),
 }
+XCHECK_BAND = (0.90, 1.10)         # like-target kernel/flood Q-bar when no phantom sigma
 
 
 # ---------------------------------------------------------------------------
@@ -189,9 +199,35 @@ def rows_kernel(raw: dict) -> list:
         Row("kernel.E19", "kernel", "E @19 g/cm2 Al (gate side)", raw["E19"], unit="mSv/yr"),
         Row("kernel.D50", "kernel", "D @50 vs OLTARIS (54) TOTAL", raw["D50"], unit="mGy/d",
             ref=OLTARIS_D_MGY_DAY, band=OLTARIS_BAND),
-        Row("kernel.Q50", "kernel", "Q-bar @50 vs OLTARIS", raw["Q50"],
+        Row("kernel.Q50", "kernel", "Q-bar @50 (organ-effective) vs OLTARIS", raw["Q50"],
             ref=OLTARIS_QBAR, band=OLTARIS_BAND),
-    ]
+    ] + [Row(f"kernel.{k}", "kernel", f"Q-bar @50 {lab}", raw[k])
+         for k, lab in (("Q50skin", "skin shell"), ("Q50sphere", "sphere volume mean"))
+         if raw.get(k) is not None]
+
+
+def rows_xcheck(kernel: Optional[dict], flood: Optional[dict]) -> list:
+    """Kernel vs flood Q-bar on LIKE targets (kernel @50 = its top anchor; the flood
+    is the 54 g/cm2 phi400 step). Ratio kernel/flood, z on the flood's eq_rel_err
+    (conservative for Q-bar = H/D, correlated errors). Absent inputs -> no row."""
+    if not kernel or not flood:
+        return []
+    st = flood.get("git", "")
+    out = []
+    pairs = (("xcheck.q_sphere", "Q-bar kernel sphere vs flood phantom", "Q50sphere",
+              "qbar_phantom", "phantom_eq_rel_err"),
+             ("xcheck.q_skin", "Q-bar kernel skin shell vs flood skin lining", "Q50skin",
+              "qbar", "eq_rel_err"))
+    for key, lab, kk, fk, ek in pairs:
+        kq, fq = kernel.get(kk), flood.get(fk)
+        if kq is None or fq is None:
+            continue
+        rel = flood.get(ek)
+        out.append(Row(key, "xcheck", lab, kq, ref=fq,
+                       ref_sigma=None if rel is None else fq * rel,
+                       band=None if rel is not None else XCHECK_BAND, stamp=st,
+                       note="kernel @50 (top anchor) vs flood 54 g/cm2 R300, phi400"))
+    return out
 
 
 def rows_spe(raw: dict) -> list:
@@ -367,6 +403,10 @@ def step_kernel(args) -> dict:
         out[f"E{tag}"] = None if a is None else a.annual_msv
         out[f"D{tag}"] = None if a is None else a.dose_rate_ugy_day / 1e3
         out[f"Q{tag}"] = None if a is None else a.quality_factor
+    from paper import qbar_breakdown as QB
+    kb = QB.kernel_breakdown(50.0, 400.0)
+    out["Q50skin"] = QB.qbar(kb["bands"]["skin"])
+    out["Q50sphere"] = QB.qbar(kb["bands"]["sphere"])
     return out
 
 
@@ -433,9 +473,12 @@ def step_phi54(args, phi: float) -> dict:
     if not cc.ok:
         raise RuntimeError(f"phi54 {phi:g}: run failed rc={cc.returncode}\n{cc.log_tail[-2000:]}")
     a = D.assess_composition(cc.species_results, phi_MV=phi, skin=True)
+    ap = D.assess_composition(cc.species_results, phi_MV=phi, skin=False)
     return {"git": _git(), "phi": phi, "E_msv_yr": a.annual_msv,
             "D_mgy_day": a.dose_rate_ugy_day / 1e3, "qbar": a.quality_factor,
             "rel_err": a.rel_err, "eq_rel_err": a.eq_rel_err,
+            "qbar_phantom": None if ap is None else ap.quality_factor,
+            "phantom_eq_rel_err": None if ap is None else ap.eq_rel_err,
             "source_bias": None if sb is None else [sb.fraction, sb.margin_cm],
             "batches": min(r.n_batches for _, r in cc.species_results),
             "wall_s": round(time.time() - t0, 1),
@@ -533,6 +576,7 @@ def collect_rows(d: Path) -> list:
     phis = {float(p.stem.split("_", 1)[1]): json.loads(p.read_text())["raw"]
             for p in d.glob("phi54_*.json")}
     rows += rows_phi54(phis)
+    rows += rows_xcheck(_load(d, "kernel"), phis.get(400.0))
     lnd = _load(d, "lnd_bare3m")
     if lnd is not None:
         rows += rows_lnd(lnd)
