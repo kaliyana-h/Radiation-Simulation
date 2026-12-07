@@ -102,7 +102,7 @@ BURIED_DEFAULT = (55.6, 150.0, 500.0)
 # Verdicts on an offset that is documented and explained (memory notes): reported
 # as KNOWN-<verdict> so drift, not the old offset, is the signal.
 KNOWN = {
-    "lnd.si_charged": "documented ~0.82x low systematic (also 0.88x OLTARIS at depth)",
+    "lnd.si_charged": "documented low systematic, 4-run pooled 0.84x (2026-12-07; also 0.88x OLTARIS at depth)",
     "crater.q20": "documented mild deep <Q> undershoot (cross-code/geometry)",
     "phi54.D400": "documented ~0.85-0.89x OLTARIS absorbed",
 }
