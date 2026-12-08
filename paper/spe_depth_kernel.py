@@ -145,6 +145,139 @@ def set_material(material: str) -> None:
 
 
 # --------------------------------------------------------------------------
+# Phantom (2026-12-08). The production phantom is the 15 cm kernel_gen water sphere
+# (config.SHELLS, organ weights from the reference kernel). Its wT-weighted mean
+# isotropic shielding is 13.0 g/cm2 against 15.3 for the ICRP-110 adult phantoms
+# (Matthiae, Berger & Reitz 2013, Radiat. Prot. Dosim., Table 1), and its deepest
+# point (the centre, x = R = 15) is shallower than stomach, liver, colon, bladder.
+# `--phantom r20` builds the same kernel inside a 20 cm sphere (x-bar 10 at the
+# surface to 20 at the centre, spanning the ICRP organs 9.7-18.0) with organ weights
+# set by placing each ICRP-103 organ in the shell whose mean isotropic shielding is
+# nearest that organ's ICRP-110 mean shielding (male/female average). Organ data are
+# a published phantom property, not a dose: target-blind. skin/mid/deep keep their
+# production DEPTHS (0-0.5, 3-6 holding the 5 cm BFO point, 6-11 cm), so dosimetry
+# folds the candidate unchanged. CANDIDATE only; promotion is the user's call.
+# --------------------------------------------------------------------------
+DEFAULT_PHANTOM = "r15"
+# ICRP-103 tissue weight, ICRP-110 male / female mean shielding [g/cm2]
+# (Matthiae, Berger & Reitz 2013, Table 1).
+ICRP_ORGANS = {
+    "remainder": (0.12, 14.3, 13.9), "skin": (0.01, 10.5, 8.8),
+    "lungs": (0.12, 15.1, 13.5), "breast": (0.12, 11.9, 11.5),
+    "stomach": (0.12, 17.9, 16.0), "thyroid": (0.04, 14.5, 13.3),
+    "oesophagus": (0.04, 17.1, 15.2), "colon": (0.12, 17.6, 16.8),
+    "bone_surface": (0.01, 12.1, 12.9), "brain": (0.01, 11.6, 10.8),
+    "liver": (0.04, 17.9, 15.2), "salivary": (0.01, 11.8, 11.6),
+    "red_marrow": (0.12, 17.1, 15.7), "bladder": (0.04, 19.1, 16.9),
+    "gonads": (0.08, 15.4, 18.4),
+}
+# (name, r_inner_cm, r_outer_cm); depth = 20 - r.
+SHELLS_R20 = [
+    ("core",    0.0,  3.0),   # depth 17-20 cm
+    ("d14",     3.0,  6.0),   # depth 14-17
+    ("d11",     6.0,  9.0),   # depth 11-14
+    ("deep",    9.0, 14.0),   # depth  6-11 (production deep)
+    ("mid",    14.0, 17.0),   # depth  3-6  (BFO, 5 cm point)
+    ("shallow", 17.0, 19.5),  # depth 0.5-3
+    ("skin",   19.5, 20.0),   # depth  0-0.5
+]
+PHANTOM_SETUP = {
+    "r15": {"r_cm": config.PHANTOM_R_CM, "shells": list(config.SHELLS), "tag": "",
+            "dest_tag": ""},
+    "r20": {"r_cm": 20.0, "shells": SHELLS_R20, "tag": "_p20", "dest_tag": "_p20"},
+}
+PHANTOM = DEFAULT_PHANTOM
+PHANTOM_R_CM = config.PHANTOM_R_CM
+SHELLS = list(config.SHELLS)
+PHANTOM_TAG = ""
+
+
+def xbar_point(r: float, R: float) -> float:
+    """Mean isotropic water shielding [g/cm2] at radius r in a sphere of radius R:
+    1/2 int_{-1}^{1} (r mu + sqrt(r^2 mu^2 + R^2 - r^2)) dmu, closed form
+    (R at the centre, R/2 at the surface)."""
+    if r <= 0.0:
+        return R
+    if r >= R:
+        return 0.5 * R
+    return 0.5 * (R + (R * R - r * r) / (2.0 * r) * math.log((R + r) / (R - r)))
+
+
+def xbar_shell(r_in: float, r_out: float, R: float, n: int = 400) -> float:
+    """Volume (r^2) weighted mean of xbar_point over a shell (midpoint rule)."""
+    h = (r_out - r_in) / n
+    rs = [r_in + (k + 0.5) * h for k in range(n)]
+    w = [r * r for r in rs]
+    return sum(wi * xbar_point(r, R) for wi, r in zip(w, rs)) / sum(w)
+
+
+def organ_assignment(shells=None, R: float | None = None) -> dict:
+    """{icrp_organ: (shell, wT, organ_xbar, shell_xbar)}: nearest shell by mean
+    isotropic shielding (ICRP-110 male/female average)."""
+    shells = SHELLS if shells is None else shells
+    R = PHANTOM_R_CM if R is None else R
+    xs = {n: xbar_shell(a, b, R) for n, a, b in shells}
+    out = {}
+    for org, (w, m, f) in ICRP_ORGANS.items():
+        x = 0.5 * (m + f)
+        sh = min(xs, key=lambda n: abs(xs[n] - x))
+        out[org] = (sh, w, x, xs[sh])
+    return out
+
+
+def phantom_organs() -> list:
+    """[(shell, w)] for the kernel meta, every shell listed (dosimetry folds exactly
+    the shells named here, so skin/mid/deep must appear even at weight 0)."""
+    if PHANTOM == DEFAULT_PHANTOM:
+        return [tuple(o) for o in config.organs_from_reference()]
+    w = {n: 0.0 for n, _, _ in SHELLS}
+    for sh, wt, _x, _xs in organ_assignment().values():
+        w[sh] += wt
+    tot = sum(w.values())
+    return [(n, round(w[n] / tot, 6)) for n, _, _ in SHELLS]
+
+
+def phantom_meta() -> dict:
+    return {"name": PHANTOM, "r_cm": PHANTOM_R_CM,
+            "shells": [[n, a, b, round(xbar_shell(a, b, PHANTOM_R_CM), 4)]
+                       for n, a, b in SHELLS],
+            "shell_columns": ["name", "r_inner_cm", "r_outer_cm", "xbar_gcm2"],
+            "organ_assignment": {o: list(v) for o, v in organ_assignment().items()},
+            "organ_columns": ["shell", "wT", "icrp110_mean_shielding_gcm2", "shell_xbar_gcm2"],
+            "organ_source": ("Matthiae, Berger & Reitz 2013 Table 1: ICRP-103 wT, "
+                             "ICRP-110 male/female mean organ shielding (average)")}
+
+
+def _tagged(path: Path, tag: str) -> Path:
+    """lunarsim/data/x_candidate.json -> x{tag}_candidate.json; x.json -> x{tag}_candidate.json."""
+    stem = path.stem
+    if stem.endswith("_candidate"):
+        stem = stem[: -len("_candidate")]
+    return path.with_name(f"{stem}{tag}_candidate.json")
+
+
+def set_phantom(name: str) -> None:
+    """Point shells, phantom radius, run names and the output at one phantom. Call
+    AFTER set_material. r15 (default) leaves every name and param file unchanged."""
+    global PHANTOM, PHANTOM_R_CM, SHELLS, PHANTOM_TAG, THRESH_WATER_GCM2, DEST
+    if name not in PHANTOM_SETUP:
+        raise SystemExit(f"unknown phantom {name!r}; one of {sorted(PHANTOM_SETUP)}")
+    ps = PHANTOM_SETUP[name]
+    r = float(ps["r_cm"])
+    lo = 0.0
+    for n, a, b in sorted(ps["shells"], key=lambda t: t[1]):
+        if abs(a - lo) > 1e-9 or b <= a:
+            raise SystemExit(f"phantom {name}: shells do not tile [0, {r:g}] at {n}")
+        lo = b
+    if abs(lo - r) > 1e-9:
+        raise SystemExit(f"phantom {name}: shells end at {lo:g}, not {r:g}")
+    PHANTOM, PHANTOM_R_CM, SHELLS, PHANTOM_TAG = name, r, list(ps["shells"]), ps["tag"]
+    THRESH_WATER_GCM2 = 2.0 * r
+    DEST = (MATERIAL_SETUP[MATERIAL]["dest"] if not ps["dest_tag"]
+            else _tagged(MATERIAL_SETUP[MATERIAL]["dest"], ps["dest_tag"]))
+
+
+# --------------------------------------------------------------------------
 # CSDA range (Bethe, no shell/density corrections) -- used ONLY to place extra
 # energy nodes around each depth's range threshold before the first run, so the
 # per-material kernels need fewer top-up passes. It never enters a dose.
@@ -208,7 +341,7 @@ def energy_for_range(r_gcm2: float, material: str) -> float:
     return math.sqrt(lo * hi)
 
 
-THRESH_WATER_GCM2 = 2.0 * config.PHANTOM_R_CM   # a full phantom chord
+THRESH_WATER_GCM2 = 2.0 * config.PHANTOM_R_CM   # a full phantom chord (set_phantom)
 THRESH_SPLIT = 3                                # each window interval -> 3 (2 new nodes)
 THRESH_PAD = 1.1
 
@@ -246,7 +379,7 @@ def threshold_plan(depths=None, nodes=NODES_MEV, seeds: int = SEEDS,
 # --------------------------------------------------------------------------
 def shell_outer_cm(wall_gcm2: float, material: str | None = None) -> float:
     material = material or MATERIAL
-    return config.WALL_RMIN_CM + wall_gcm2 / config.MATERIALS[material]["density"]
+    return PHANTOM_R_CM + wall_gcm2 / config.MATERIALS[material]["density"]
 
 
 def spot_cm(wall_gcm2: float, material: str | None = None) -> float:
@@ -271,7 +404,7 @@ def csv_name(organ: str, q: str) -> str:
 
 
 def run_name(wall_gcm2: float, node: int, seed: int) -> str:
-    return f"spe_{MATERIAL}_w{wall_gcm2:g}_n{node}_s{seed}"
+    return f"spe_{MATERIAL}{PHANTOM_TAG}_w{wall_gcm2:g}_n{node}_s{seed}"
 
 
 def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: int = 1,
@@ -290,6 +423,8 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
         "# ============================================================",
         "# SPE proton response-kernel run (paper/spe_depth_kernel.py)",
         f"#   wall={wall_gcm2:g} g/cm^2 {material} shell  R_out={r_out:.3f} cm",
+    ] + ([f"#   phantom {PHANTOM}: water sphere R={PHANTOM_R_CM:g} cm"]
+         if PHANTOM != DEFAULT_PHANTOM else []) + [
         f"#   proton E={energy_mev:g} MeV  seed={seed}",
         f"#   rings{config.RINGS} x az{config.AZIMUTH} x hist{hist}  beam_spot={spot:g} cm",
         f"#   phi_ff={templates.phi_ff(spot, hist):.6g} /cm^2",
@@ -315,10 +450,10 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
         L += ['s:Ge/Wall/Type     = "TsSphere"',
               's:Ge/Wall/Parent   = "World"',
               f's:Ge/Wall/Material = "{mat["topas"]}"',
-              f"d:Ge/Wall/RMin     = {config.WALL_RMIN_CM:.4f} cm",
+              f"d:Ge/Wall/RMin     = {PHANTOM_R_CM:.4f} cm",
               f"d:Ge/Wall/RMax     = {r_out:.4f} cm",
               'b:Ge/Wall/Invisible = "true"', ""]
-    for name, r_in, r_o in config.SHELLS:
+    for name, r_in, r_o in SHELLS:
         comp = "Shell_" + name
         L += [f's:Ge/{comp}/Type     = "TsSphere"',
               f's:Ge/{comp}/Parent   = "World"',
@@ -362,7 +497,8 @@ def emit(out: Path, depths=None, nodes=NODES_MEV, seeds: int = SEEDS,
     depths = DEPTHS_GCM2 if depths is None else depths
     runs = out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    man = {"material": MATERIAL, "depths_gcm2": [float(d) for d in depths],
+    man = {"material": MATERIAL, "phantom": PHANTOM,
+           "depths_gcm2": [float(d) for d in depths],
            "nodes_mev": [float(e) for e in nodes], "seeds": seeds, "threads": threads,
            "hist0": hist0, "spot_margin": SPOT_MARGIN, "physics": config.PHYSICS,
            "points": [{"wall_gcm2": float(d), "beam_spot_cm": spot_cm(d),
@@ -391,7 +527,7 @@ def emit(out: Path, depths=None, nodes=NODES_MEV, seeds: int = SEEDS,
 
 
 def _missing(out: Path, man: dict) -> list:
-    organ0 = config.SHELLS[0][0]
+    organ0 = SHELLS[0][0]
     return [r["name"] for r in man["runs"]
             if not all((out / "runs" / r["name"] / f"{csv_name(organ0, q)}.csv").exists()
                        for q in QUANTS)]
@@ -402,10 +538,13 @@ def collect(out: Path, dest: Path | None = None) -> dict:
     man = json.loads((out / "manifest.json").read_text())
     if man.get("material") != MATERIAL:
         raise SystemExit(f"{out}: manifest material {man.get('material')!r} != {MATERIAL!r}")
+    if man.get("phantom", DEFAULT_PHANTOM) != PHANTOM:
+        raise SystemExit(f"{out}: manifest phantom {man.get('phantom', DEFAULT_PHANTOM)!r} "
+                         f"!= {PHANTOM!r} (pass --phantom before the subcommand)")
     miss = _missing(out, man)
     if miss:
         raise SystemExit(f"{out}: {len(miss)} runs have no output, e.g. {miss[:3]}")
-    organs = [s[0] for s in config.SHELLS]
+    organs = [s[0] for s in SHELLS]
     nodes, seeds = man["nodes_mev"], man["seeds"]
     points = []
     for p in man["points"]:
@@ -433,7 +572,7 @@ def collect(out: Path, dest: Path | None = None) -> dict:
             "physics": man["physics"], "nodes_mev": nodes,
             "depths_gcm2": man["depths_gcm2"], "hist0": man["hist0"],
             "spot_margin": man["spot_margin"],
-            "organs": [[o, w] for o, w in config.organs_from_reference()],
+            "organs": [[o, w] for o, w in phantom_organs()],
             "units": "R [Gy cm^2] per unit free-field scalar fluence (D, I, N)",
             "normalisation": ("no CAL; fold against event fluence x sky fraction "
                               "(1.0 directional / 0.5 isotropic 2pi)"),
@@ -442,9 +581,13 @@ def collect(out: Path, dest: Path | None = None) -> dict:
                           if MATERIAL == "aluminium" else
                           [f"{MATERIAL} transport; folds walls of its family only"])
                        + [
-                       "K2021 spectrum extrapolated below 15 MeV (10-15 MeV slice)"]),
+                       "K2021 spectrum extrapolated below 15 MeV (10-15 MeV slice)"]
+                       + ([f"{PHANTOM_R_CM:g} cm water sphere; organ weights from ICRP-110 "
+                           "mean organ shielding (phantom_meta)"]
+                          if PHANTOM != DEFAULT_PHANTOM else [])),
             "provenance": generate._provenance(),
-            "status": "CANDIDATE (paper/spe_depth_kernel.py); not wired into fold_spe"},
+            "status": "CANDIDATE (paper/spe_depth_kernel.py); not wired into fold_spe",
+            **({"phantom": phantom_meta()} if PHANTOM != DEFAULT_PHANTOM else {})},
          "H": {"points": points}}
     dest.write_text(json.dumps(K, indent=2))
     print(f"collected {len(points)} depths x {len(nodes)} nodes -> {dest}")
@@ -680,7 +823,9 @@ def report(path: Path | None = None, events=None, walls=None) -> dict:
                   f"{1e3*bN:9.4g} {(bN/bd if bd else 0):5.2f} {rel:6.3f} "
                   f"{row['bfo_maxnode']:7.2f} {thin:+7.1f} "
                   f"{(ll / bN if bN else float('nan')):7.3f} {thin_ll:+7.1f}")
-        if K["meta"].get("material", "aluminium") != "aluminium" and AL_DEST.exists():
+        if (K["meta"].get("material", "aluminium") != "aluminium" and AL_DEST.exists()
+                and K["meta"].get("phantom", {}).get("name", DEFAULT_PHANTOM)
+                == DEFAULT_PHANTOM):
             vs_aluminium(K, ev, walls)
         old = old_kernel_fold(ev)
         if grid[0] <= 147.5 <= grid[-1]:
@@ -915,7 +1060,7 @@ def adddepths_plan(K: dict, depths, seeds: int = SEEDS, threshold: bool = True,
 
 
 def topup_run_name(wall_gcm2: float, energy_mev: float, seed: int) -> str:
-    return f"spe_{MATERIAL}_w{wall_gcm2:g}_e{energy_mev:g}_s{seed}"
+    return f"spe_{MATERIAL}{PHANTOM_TAG}_w{wall_gcm2:g}_e{energy_mev:g}_s{seed}"
 
 
 def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
@@ -925,14 +1070,18 @@ def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
     new_depths: depths this batch ADDS to the kernel (adddepths); topup_merge only
     creates a depth that the manifest declares here."""
     K = (json.loads(base.read_text()) if hist0 is None else
-         {"meta": {"hist0": hist0, "spot_margin": SPOT_MARGIN}})
+         {"meta": {"hist0": hist0, "spot_margin": SPOT_MARGIN,
+                   "phantom": {"name": PHANTOM}}})
     hist0 = K["meta"]["hist0"]
+    if K["meta"].get("phantom", {}).get("name", DEFAULT_PHANTOM) != PHANTOM:
+        raise SystemExit(f"{base}: kernel phantom differs from --phantom {PHANTOM}")
     if K["meta"].get("spot_margin") != SPOT_MARGIN:
         raise SystemExit(f"{base}: spot_margin {K['meta'].get('spot_margin')} != "
                          f"{SPOT_MARGIN}; top-up would not match the base illumination")
     runs = out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    man = {"kind": "topup", "base": str(base), "material": MATERIAL, "hist0": hist0,
+    man = {"kind": "topup", "base": str(base), "material": MATERIAL, "phantom": PHANTOM,
+           "hist0": hist0,
            "new_depths": sorted(float(d) for d in new_depths),
            "spot_margin": SPOT_MARGIN, "physics": config.PHYSICS, "threads": threads,
            "points": [{"wall_gcm2": float(w), "beam_spot_cm": spot_cm(w),
@@ -1001,17 +1150,20 @@ def topup_merge(base: Path, out: Path, dest: Path) -> dict:
     man = json.loads((out / "manifest.json").read_text())
     if man.get("kind") != "topup" or man.get("material") != MATERIAL:
         raise SystemExit(f"{out}: not an {MATERIAL} top-up batch")
+    if (man.get("phantom", DEFAULT_PHANTOM) != PHANTOM
+            or K["meta"].get("phantom", {}).get("name", DEFAULT_PHANTOM) != PHANTOM):
+        raise SystemExit(f"{out} / {base}: phantom differs from --phantom {PHANTOM}")
     if man["hist0"] != K["meta"]["hist0"] or man["spot_margin"] != K["meta"]["spot_margin"]:
         raise SystemExit(f"{out}: hist0/spot_margin differ from {base}")
     if man["physics"] != K["meta"]["physics"]:
         raise SystemExit(f"{out}: physics {man['physics']!r} != {K['meta']['physics']!r}")
-    organ0 = config.SHELLS[0][0]
+    organ0 = SHELLS[0][0]
     miss = [r["name"] for r in man["runs"]
             if not all((out / "runs" / r["name"] / f"{csv_name(organ0, q)}.csv").exists()
                        for q in QUANTS)]
     if miss:
         raise SystemExit(f"{out}: {len(miss)} runs have no output, e.g. {miss[:3]}")
-    organs = [s[0] for s in config.SHELLS]
+    organs = [s[0] for s in SHELLS]
     phi = {p["wall_gcm2"]: p["phi_ff_cm2"] for p in man["points"]}
     groups = {}                                       # (wall, E) -> [seeds]
     for r in man["runs"]:
@@ -1112,11 +1264,119 @@ def topup_merge(base: Path, out: Path, dest: Path) -> dict:
     return K
 
 
+# --------------------------------------------------------------------------
+# phantom comparison (report only, not a gate)
+# --------------------------------------------------------------------------
+def phantom_info(depths=None, seeds: int = SEEDS) -> dict:
+    """Print the phantom's shells, mean shielding, ICRP organ placement and the
+    batch size and illumination at each depth. Nothing runs."""
+    depths = DEPTHS_GCM2 if depths is None else depths
+    print(f"phantom {PHANTOM}: water sphere R = {PHANTOM_R_CM:g} cm, {MATERIAL} wall")
+    print(f"  {'shell':8s} {'r cm':>11s} {'depth cm':>11s} {'xbar':>6s} {'w':>7s}")
+    w = dict(phantom_organs())
+    for n, a, b in SHELLS:
+        print(f"  {n:8s} {a:5.1f}-{b:<5.1f} {PHANTOM_R_CM - b:5.1f}-{PHANTOM_R_CM - a:<5.1f} "
+              f"{xbar_shell(a, b, PHANTOM_R_CM):6.2f} {w.get(n, 0.0):7.4f}")
+    xs = {n: xbar_shell(a, b, PHANTOM_R_CM) for n, a, b in SHELLS}
+    print(f"  wT-weighted mean shielding: phantom {sum(w[n] * xs[n] for n in w):.2f} g/cm2, "
+          f"ICRP-110 organs {sum(v[0] * 0.5 * (v[1] + v[2]) for v in ICRP_ORGANS.values()) / sum(v[0] for v in ICRP_ORGANS.values()):.2f}")
+    if PHANTOM != DEFAULT_PHANTOM:
+        print("  organ placement (nearest mean shielding):")
+        for o, (sh, wt, x, xsh) in sorted(organ_assignment().items(), key=lambda t: t[1][2]):
+            print(f"    {o:12s} wT {wt:.2f}  ICRP {x:5.2f} -> {sh:8s} ({xsh:5.2f})")
+    n_base = len(depths) * len(NODES_MEV) * seeds
+    n_thr = sum(n for d in depths for _, _, n in threshold_plan([d], NODES_MEV, seeds).get(float(d), []))
+    print(f"  base batch {n_base} runs ({len(depths)} depths x {len(NODES_MEV)} nodes x "
+          f"{seeds} seeds) + threshold batch {n_thr} runs")
+    for d in depths:
+        print(f"    {d:6g} g/cm2  R_out {shell_outer_cm(d):6.2f} cm  spot {spot_cm(d):5g} cm  "
+              f"hist {histories(d):4d}/beam")
+    return {"base": n_base, "threshold": n_thr}
+
+
+def _fold_E(K: dict, ev: str, wall: float) -> dict:
+    """Production log-log fold (sky 1) of one kernel at one wall: per-shell
+    {q: (dose, sem)} plus 'E' = sum_w w * N over the kernel's own meta organs."""
+    from lunarsim import dosimetry
+    wts = dosimetry._spe_loglog_weights(ev, None, None, tuple(K["meta"]["nodes_mev"]),
+                                        model="k2021")
+    organs = K["meta"]["organs"]
+
+    def f(p):
+        return {sh: {q: dosimetry._spe_fold_loglog(p["R"][sh][q], p["Rsem"][sh][q], wts)
+                     for q in ("D", "N")} for sh, _w in organs}
+
+    sh = dosimetry._spe_depth_interp(K, wall, f)
+    sh["E"] = (sum(w * sh[o]["N"][0] for o, w in organs),
+               math.sqrt(sum((w * sh[o]["N"][1]) ** 2 for o, w in organs)))
+    return sh
+
+
+def compare_phantoms(cand: Path, base: Path, events=None, walls=None) -> dict:
+    """Candidate (e.g. r20) vs production (r15) kernel at equal wall g/cm2, both
+    folded exactly as dosimetry.fold_spe does (K2021, log-log, fold-then-PCHIP).
+    E = NASA-Q organ-weighted dose equivalent with each kernel's own organ weights.
+    'pred' = the laptop reweight factor headline_context.spe_organ_depth_factor, i.e.
+    what the advisory caveat claims; the run tests it. skin and BFO (mid D) keep the
+    same depth in both phantoms, so their ratios should sit near 1 (curvature and
+    in-scatter only). Report only; nothing here is a gate or a fit."""
+    from lunarsim import dosimetry, headline_context as hc
+    Kc, Kb = json.loads(cand.read_text()), json.loads(base.read_text())
+    mat = Kc["meta"].get("material", "aluminium")
+    if Kb["meta"].get("material", "aluminium") != mat:
+        raise SystemExit(f"material differs: {mat} vs {Kb['meta'].get('material')}")
+    ms = dosimetry._load_make_source()
+    events = events or list(ms.SPE_EVENTS)
+    gc, gb = Kc["meta"]["depths_gcm2"], Kb["meta"]["depths_gcm2"]
+    lo, hi = max(gc[0], gb[0]), min(gc[-1], gb[-1])
+    walls = [w for w in (walls or sorted(set(gc) | set(gb))) if lo <= w <= hi]
+    pc = Kc["meta"].get("phantom", {}).get("name", DEFAULT_PHANTOM)
+    pb = Kb["meta"].get("phantom", {}).get("name", DEFAULT_PHANTOM)
+    print(f"phantom comparison {cand.name} ({pc}) / {base.name} ({pb}), {mat}, "
+          "production fold, sky 1 (cancels in ratios)")
+    print("ratio = candidate / production; +- = 1 sigma MC of the ratio")
+    out = {}
+
+    def r(a, b):
+        if not (a[0] and b[0]):
+            return float("nan"), float("nan")
+        q = a[0] / b[0]
+        return q, q * math.hypot(a[1] / a[0], b[1] / b[0])
+
+    for ev in events:
+        print(f"\n== {ev}")
+        print(f"{'wall':>7} {'E_N':>15} {'pred':>6} {'E/pred':>7} {'skin D':>13} "
+              f"{'BFO mid D':>13} {'deep N':>13} {'E_N cand mSv':>13}")
+        rows = []
+        for w in walls:
+            c, b = _fold_E(Kc, ev, w), _fold_E(Kb, ev, w)
+            rE, sE = r(c["E"], b["E"])
+            pred = hc.spe_organ_depth_factor(w, ev, mat) if w > 0 else None
+            rs = r(c["skin"]["D"], b["skin"]["D"])
+            rm = r(c["mid"]["D"], b["mid"]["D"])
+            rd = r(c["deep"]["N"], b["deep"]["N"])
+            rows.append({"wall": w, "E_ratio": rE, "E_sem": sE, "pred": pred,
+                         "skin_D": rs, "mid_D": rm, "deep_N": rd,
+                         "E_cand_mSv": 1e3 * c["E"][0], "E_base_mSv": 1e3 * b["E"][0]})
+            ps = f"{pred:6.3f}" if pred else "   n/a"
+            ep = f"{rE / pred:7.3f}" if pred else "    n/a"
+            print(f"{w:7g} {rE:7.3f}+-{sE:5.3f} {ps} {ep} {rs[0]:6.3f}+-{rs[1]:5.3f} "
+                  f"{rm[0]:6.3f}+-{rm[1]:5.3f} {rd[0]:6.3f}+-{rd[1]:5.3f} "
+                  f"{1e3 * c['E'][0]:13.4g}")
+        out[ev] = rows
+    print("\nread: E/pred ~1 confirms the advisory reweight; skin D and BFO near 1 "
+          "mean the depth-defined headlines do not depend on phantom size.")
+    return out
+
+
 def main(argv=None) -> int:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--material", default="aluminium", choices=sorted(MATERIAL_SETUP))
+    pre.add_argument("--phantom", default=DEFAULT_PHANTOM, choices=sorted(PHANTOM_SETUP),
+                     help="water phantom: r15 production, r20 ICRP-organ-depth candidate")
     known, _ = pre.parse_known_args(argv)
     set_material(known.material)
+    set_phantom(known.phantom)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], parents=[pre],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1169,6 +1429,14 @@ def main(argv=None) -> int:
     pa.add_argument("--no-threshold", action="store_true")
     pa.add_argument("--threads", type=int, default=1)
     pa.add_argument("--dry-run", action="store_true")
+    pi = sub.add_parser("phantom-info", help="print shells, organ placement and batch size")
+    pi.add_argument("--depths", type=float, nargs="+", default=DEPTHS_GCM2)
+    pi.add_argument("--seeds", type=int, default=SEEDS)
+    pp = sub.add_parser("compare", help="candidate-phantom kernel vs production kernel")
+    pp.add_argument("--kernel", type=Path, default=DEST)
+    pp.add_argument("--base", type=Path, default=MATERIAL_SETUP[MATERIAL]["shipped"])
+    pp.add_argument("--events", nargs="+")
+    pp.add_argument("--walls", type=float, nargs="+")
     pm = sub.add_parser("merge", help="fold a finished top-up batch into the kernel JSON")
     pm.add_argument("--base", type=Path, default=DEST)
     pm.add_argument("--out", type=Path, required=True)
@@ -1223,6 +1491,10 @@ def main(argv=None) -> int:
         emit(a.out, sorted(a.depths), NODES_MEV, a.seeds, a.threads, a.hist0)
     elif a.cmd == "collect":
         collect(a.out, a.dest)
+    elif a.cmd == "phantom-info":
+        phantom_info(sorted(a.depths), a.seeds)
+    elif a.cmd == "compare":
+        compare_phantoms(a.kernel, a.base, a.events, a.walls)
     else:
         report(a.kernel, a.events, a.walls)
     return 0
