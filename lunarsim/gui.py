@@ -38,7 +38,7 @@ from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
                         gcr_scalar_fluence_rate, DOSE_LIMITS_MSV,
                         gauge_size_flag, _gauge_corr,
                         beam_footprint_flag,
-                        assess_gcr_thinwall, _gcr_thinwall_applies,
+                        assess_gcr_thinwall, _gcr_thinwall_applies, career_basis,
                         _gcr_thinwall_calibrated, areal_density_confidence)
 from .geometry import _enclosing_radius_cm
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
@@ -83,9 +83,12 @@ VERDICT_COLOUR = {"SAFE": "#3fb950", "MARGINAL": "#d29922", "EXCEEDS LIMIT": ACC
 # another. Rows are (DOSE_LIMITS_MSV key, display name, short annotation). This
 # is purely a post-hoc comparison table -- no limit ever feeds back into the
 # Monte-Carlo / kernel fold, so the tool stays target-blind.
+# The 4th field is the quality-factor basis the limit is defined on: NASA's career
+# limit is a NASA/Cucinotta-Q effective dose (judged on dosimetry.career_basis);
+# ESA/Roscosmos use ICRP effective dose, i.e. the ICRP-60 headline itself.
 SCORE_STANDARDS = (
-    ("career",     "NASA career",            "flat limit, 2021"),
-    ("esa_career", "ESA / Roscosmos career", ""),
+    ("career",     "NASA career",            "flat limit, 2021 · NASA-Q", "nasa"),
+    ("esa_career", "ESA / Roscosmos career", "ICRP Q",                    "icrp"),
 )
 _PILL_LABEL = {"SAFE": "SAFE", "MARGINAL": "MARGINAL", "EXCEEDS LIMIT": "EXCEEDS"}
 _PILL_BG = {"SAFE": "rgba(63,185,80,0.14)", "MARGINAL": "rgba(210,153,34,0.16)",
@@ -810,7 +813,7 @@ def _spe_pm(a, shell=None, brief=False):
     shell, "skin" the skin shell. Legacy King has no spectrum error, so it shows
     the MC error alone. brief=True (score cards) gives the total only, keeping the
     "≥" floor mark when it applies."""
-    p = "skin_" if shell == "skin" else ""
+    p = {"skin": "skin_", "skin_rbe": "skin_rbe_"}.get(shell, "")
     u = getattr(a, f"{p}spectrum_uncert", None)
     mc = getattr(a, f"{p}rel_err", None)
     if not u:
@@ -1793,8 +1796,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         report = _report_text(job, spe=a_spe)
         # SPE scores the lining only; there is no phantom event dose to show.
         # the lining position shows the SKIN dose; the BFO headline is on the card
-        spe_overlay = {"sig": _spec_sig(job.spec), "skin": a_spe.skin_msv,
-                       "phantom": None, "unit": "mSv/event",
+        spe_overlay = {"sig": _spec_sig(job.spec), "skin": a_spe.skin_mgy_eq,
+                       "phantom": None, "unit": "mGy-Eq/event",
                        "scenario": "worst-case SPE"}
         return (bar, status, _spe_metric_cards(a_spe, job),
                 _spe_analysis_body(a_spe, job), True, report, spe_overlay)
@@ -1872,6 +1875,16 @@ def _assess(result, skin, qf="icrp"):
                                   phi_MV=result.tier.phi_mv, skin=skin, qf=qf,
                                   model=getattr(result, "model", None))
     return assess(result, mission_days=SCORING_MISSION_DAYS, skin=skin, qf=qf)
+
+
+def _career_kv(a_icrp, a_nasa=None):
+    """Analysis row: share of the NASA career limit on the NASA-Q basis."""
+    ca, lbl = career_basis(a_icrp, a_nasa)
+    if ca is None:
+        return _kv("Fraction of NASA career limit", "n/a")
+    return _kv("Fraction of NASA career limit",
+               f"{ca.fraction_of('career') * 100:.1f} % · {ca.annual_msv:.1f} mSv/yr "
+               f"on {lbl}")
 
 
 def _standard_row(assessment, key, name, note):
@@ -1970,7 +1983,7 @@ def _band_tooltip(score, band):
 
 def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
                 size_note=None, standards=SCORE_STANDARDS, context=None,
-                band=None, quantity="annual dose equivalent"):
+                band=None, quantity="annual dose equivalent", career_assess=None):
     """The headline the student records: the habitat's annual dose (`quantity` names
     it -- the thick-wall flood scores the habitat-lining dose equivalent H = Q.D, the
     thin-wall fold an organ-weighted effective dose), compared against several agency
@@ -1979,15 +1992,18 @@ def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
     The big number is neutral-coloured -- it is the model's physical result and
     carries no pass/fail. Verdict colour lives on the per-standard rows (see
     SCORE_STANDARDS), signalling "this is physics; the verdicts are policy".
-    qf_label names the quality-factor model behind `score` (both the flood headline
-    and the thin-wall fold run on ICRP-60 Q(L), so the quantity does not flip across
-    the ~19 g/cm2 crossover). cmp_line is accepted for signature compatibility but
+    qf_label names the quality-factor model behind `score`. Both the flood headline
+    and the thin-wall fold use ICRP-60 Q(L), so the Q CONVENTION does not flip at
+    the ~19 g/cm2 crossover -- but the QUANTITY does: the flood scores lining H, the
+    fold organ-weighted E (headline_context.GATE_STEP_ENGINE/_QUANTITY). cmp_line is accepted for signature compatibility but
     no longer rendered on the card.
     size_note, when present, is a (colour, text) advisory that the design is
     oversized and its dose extrapolates past the validated size envelope.
     band, when present (headline_context.systematic_band), is NOT printed on the
     card (kept tidy); it rides as the hover tooltip of the ± and is listed in the
-    Dose Analysis tab and the downloadable report."""
+    Dose Analysis tab and the downloadable report.
+    career_assess (dosimetry.career_basis) is the NASA-Q assessment the "nasa"-basis
+    rows (NASA career) are judged on; the big number stays `score` (ICRP-60)."""
     style = dict(CARD)
     style.update({"borderLeft": f"4px solid {METRIC}", "background": "#161d27",
                   "padding": "18px"})
@@ -2011,7 +2027,10 @@ def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
     strip = _context_strip(context)
     if strip is not None:
         children.append(strip)
-    children += [_standard_row(assessment, k, n, note) for k, n, note in standards]
+    children += [_standard_row(career_assess if (basis == "nasa"
+                                                 and career_assess is not None)
+                               else assessment, k, n, note)
+                 for k, n, note, basis in standards]
     if size_note:
         note_colour, note_text = size_note
         children.append(html.Div("⚠ " + note_text, style={
@@ -2142,9 +2161,10 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
     # Fall back to the phantom only if the lining scorer is unavailable.
     ab = a_skin if a_skin is not None else a
     # Headline dose-equivalent runs on the ICRP-60 Q(L) habitat-wide skin scorer,
-    # the SAME quantity+convention as the below-gate thin-wall kernel, so the
-    # displayed number no longer flips quality-factor model across the ~19 g/cm2
-    # crossover. The ICRP skin-lining headline is OLTARIS-validated in the thick
+    # the same Q CONVENTION as the below-gate thin-wall kernel, so the Q model does
+    # not flip at the ~19 g/cm2 crossover. The QUANTITY does (lining H here, organ E
+    # in the kernel): ~1.11 of the 1.22 gate step is that switch, ~1.10 the engines
+    # (headline_context.GATE_STEP_ENGINE). The ICRP skin-lining headline is OLTARIS-validated in the thick
     # regime (~1.1x at 50 g/cm2, where final designs sit) and stays the
     # conservative, safe-erring choice through the messy middle band. The
     # NASA/Cucinotta Q twin is kept as a labelled conservative cross-check (it
@@ -2187,6 +2207,7 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
         _score_card(score, rel_txt, card_assess, qf_label=qf_label,
                     quantity="annual dose equivalent at the habitat lining "
                              "(effective-dose proxy)",
+                    career_assess=career_basis(card_assess, cmp_nasa)[0],
                     cmp_line=cmp_line, size_note=size_note, context=context,
                     band=systematic_band(job.spec.areal_density_gcm2(), "flood")),
         metric_card("Absorbed dose",
@@ -2200,9 +2221,9 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
 
 def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
     skin_err = _eq_rel(job.result, skin=True)
-    # Headline dose-equivalent runs on the ICRP-60 Q(L) skin scorer -- the same
-    # quantity+convention as the below-gate kernel, so the displayed number no
-    # longer flips Q-model at the ~19 g/cm2 crossover. NASA/Cucinotta Q is the
+    # Headline dose-equivalent runs on the ICRP-60 Q(L) skin scorer -- the same Q
+    # convention as the below-gate kernel (the Q model does not flip at ~19 g/cm2;
+    # the quantity does: lining H here vs organ E there, see GATE_STEP_QUANTITY). NASA/Cucinotta Q is the
     # labelled conservative cross-check. Absorbed-dose rows are Q-independent.
     head = a_skin if a_skin is not None else a
     cmp_nasa = a_skin_nasa if (a_skin is not None and a_skin_nasa is not None) else None
@@ -2233,7 +2254,7 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
         _kv("Dose-equivalent rate (H = Q·D)", f"{aeq.equiv_rate_msv_day:.3f} mSv/day"),
         _kv("Dose equivalent (mission)", f"{seq['mission_mSv']:.1f} mSv "
             f"over {int(seq['mission_days'])} days"),
-        _kv("Fraction of career limit", f"{seq['fraction_of_limit'] * 100:.1f} %"),
+        _career_kv(aeq, cmp_nasa),
         _kv("Quality factor (mean, LET-weighted)", qf_txt),
         _neutron_fraction_row(a_skin if a_skin is not None else head),
         _kv("Wall transmission", f"{job.result.transmission:.2f}"
@@ -2372,10 +2393,10 @@ def _per_eva_text(a, sep=" · "):
 
 def _continuous_text(a):
     """The annual number, explicitly labelled as a continuous-wear reference only."""
-    frac = a.annual_msv / DOSE_LIMITS_MSV["career"] * 100
+    frac = career_basis(a)[0].annual_msv / DOSE_LIMITS_MSV["career"] * 100
     return (f"{a.annual_msv:.0f} mSv/yr if worn 24 h a day for a year "
-            f"({frac:.0f}% of the {DOSE_LIMITS_MSV['career']:.0f} mSv career limit) "
-            "— reference only, not an EVA plan")
+            f"({frac:.0f}% of the {DOSE_LIMITS_MSV['career']:.0f} mSv NASA career "
+            "limit, on NASA-Q) — reference only, not an EVA plan")
 
 
 def _suit_score_card(a, rel_txt, context=None, size_note=None):
@@ -2474,7 +2495,8 @@ def _thinwall_metric_cards(a, job, calibrated):
                     size_note=size_note,
                     context=headline_flags(job.spec.areal_density_gcm2(), "kernel",
                                            a.quality_factor),
-                    band=systematic_band(job.spec.areal_density_gcm2(), "kernel")),
+                    band=systematic_band(job.spec.areal_density_gcm2(), "kernel"),
+                    career_assess=career_basis(a)[0]),
         metric_card("Absorbed dose", f"{a.dose_rate_ugy_day / 1000:.3f} mGy/day",
                     f"= {a.annual_mgy:.1f} mGy/year"),
         metric_card("Dose equivalent", f"{a.equiv_rate_msv_day:.3f} mSv/day",
@@ -2495,12 +2517,12 @@ def _thinwall_analysis_body(a, job, calibrated):
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
         _band_kv(a.annual_msv, systematic_band(job.spec.areal_density_gcm2(), "kernel")),
-        _kv("Verdict (career limit)", s["verdict"]),
+        _kv("Verdict (NASA career limit, NASA-Q)", career_basis(a)[0].verdict("career")),
         _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 1000:.4f} mGy/day"),
         _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day:.3f} mSv/day"),
         _kv("Effective dose (mission)", f"{s['mission_mSv']:.1f} mSv "
             f"over {int(s['mission_days'])} days"),
-        _kv("Fraction of career limit", f"{s['fraction_of_limit'] * 100:.1f} %"),
+        _career_kv(a),
         _kv("Quality factor (mean, LET-weighted)", f"{s['quality_factor']:.2f}"),
         _kv("Wall areal density", f"{job.spec.areal_density_gcm2():.1f} g/cm²"),
         _kv("GCR flux used (free-field)", f"{a.real_flux_cm2_s:.2f} /cm²/s"),
@@ -2549,11 +2571,12 @@ def _spe_score_card(a):
             html.Span(f"{a.unit} / event{rel}", style={"color": INK, "fontSize": "14px"})]),
         html.Div(verdict_line, style={
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
-        html.Div(f"skin {a.skin_msv:.0f} mSv · {a.skin_msv / 1500 * 100:.0f}% of the "
-                 "1500 mSv 30-day skin limit"
+        html.Div(f"skin {a.skin_mgy_eq:.0f} mGy-Eq · "
+                 f"{a.skin_fraction_of_limit() * 100:.0f}% of the "
+                 "1500 mGy-Eq 30-day skin limit"
                  + (" · ⚠ body-averaged skin (point skin reads higher)"
                     if _spe_skin_note(a)[1] else " · body-averaged skin")
-                 if a.skin_msv is not None else "",
+                 if a.skin_mgy_eq is not None else "",
                  style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
         html.Div(f"effective dose {a.effective_msv:.0f} mSv (NASA Q) · counts toward "
                  "the career limit"
@@ -2585,16 +2608,19 @@ def _spe_analysis_body(a, job):
     # fold_spe); there is no SPE MC run to read statistics from.
     s = a.summary("nasa_30day")
     verdict = s["verdict"]
-    skin_line = (f"{a.skin_msv:.0f} mSv · {a.skin_msv / 1500 * 100:.1f}% of 1500 limit"
-                 if a.skin_msv is not None else "n/a")
+    skin_line = (f"{a.skin_mgy_eq:.0f} mGy-Eq · "
+                 f"{a.skin_fraction_of_limit() * 100:.1f}% of the 1500 mGy-Eq limit"
+                 if a.skin_mgy_eq is not None else "n/a")
     calib_note = f"  ⚠ {a.validity_note}" if a.validity_note else ""
-    skin_err = _spe_pm(a, "skin") if a.skin_msv is not None else ""
+    skin_err = _spe_pm(a, "skin_rbe") if a.skin_mgy_eq is not None else ""
     return [
         _kv("◆ BFO EVENT DOSE", f"{a.event_msv:.0f} {a.unit}{_spe_pm(a)}"),
         _kv("Verdict (30-day BFO limit)", verdict),
-        _kv("Skin dose-equivalent (event)", skin_line + skin_err
+        _kv("Skin dose, RBE-weighted (event)", skin_line + skin_err
             + (f"  {'⚠ ' if _spe_skin_note(a)[1] else ''}{_spe_skin_note(a)[0]}; "
-               f"{spe_phantom_note('skin')}" if a.skin_msv is not None else "")),
+               f"{spe_phantom_note('skin')}" if a.skin_mgy_eq is not None else "")),
+        _kv("Skin dose-equivalent (event, NASA Q)",
+            f"{a.skin_msv:.0f} mSv" if a.skin_msv is not None else "n/a"),
         _kv("Absorbed dose, BFO (event)",
             f"{a.event_mgy:.1f} mGy  ({spe_phantom_note('bfo')})"),
         _kv("RBE, BFO (NCRP-132 proton)", f"{a.quality_factor:.2f}"),
@@ -2754,11 +2780,16 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
         qf_line = f"- Mean quality factor: {s['quality_factor']:.2f} ({head_qf})"
         if cmp_nasa is not None:
             qf_line += f" · {cmp_nasa.summary('career')['quality_factor']:.2f} (NASA)"
+        ca, ca_lbl = career_basis(head, cmp_nasa)
         L += [f"- Absorbed dose: {head.annual_mgy:.1f} mGy/yr",
               qf_line,
-              f"- Career limit: {s['limit_mSv']:.0f} mSv "
-              f"({s['fraction_of_limit'] * 100:.0f}% used)",
-              f"- **Verdict: {s['verdict']}**"]
+              f"- NASA career limit: {DOSE_LIMITS_MSV['career']:.0f} mSv, judged on "
+              f"{ca_lbl}: {ca.annual_msv:.1f} mSv/yr "
+              f"({ca.fraction_of('career') * 100:.0f}% used)",
+              f"- **Verdict (NASA career): {ca.verdict('career')}** · "
+              f"ESA/Roscosmos {DOSE_LIMITS_MSV['esa_career']:.0f} mSv (ICRP Q): "
+              f"{head.fraction_of('esa_career') * 100:.0f}% used, "
+              f"{head.verdict('esa_career')}"]
         engine = "kernel" if thinwall is not None else "flood"
         band = systematic_band(spec.areal_density_gcm2(), engine)
         L.append(f"- Systematic band: {band_text(head.annual_msv, band)} "
@@ -2800,8 +2831,10 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
 
     if spe is not None:
         s = spe.summary("nasa_30day")
-        skin_txt = (f"{spe.skin_msv:.0f} mSv ({spe.skin_msv / 1500 * 100:.1f}% of 1500)"
-                    if spe.skin_msv is not None else "n/a")
+        skin_txt = (f"{spe.skin_mgy_eq:.0f} mGy-Eq "
+                    f"({spe.skin_fraction_of_limit() * 100:.1f}% of the 1500 mGy-Eq "
+                    "30-day skin limit)"
+                    if spe.skin_mgy_eq is not None else "n/a")
         L += ["## Gate 2 — solar particle event (acute)" if combined
               else "## Scenario — solar particle event (acute)",
               f"- Event: {spe.scenario_name}",
@@ -2817,9 +2850,11 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                  else "n/a")
               + (f" — {spe_phantom_note('E')}" if spe.effective_msv is not None
                  else ""),
-              f"- Skin event dose-equivalent: {skin_txt}"
-              + (_spe_pm(spe, "skin") + f" — {_spe_skin_note(spe)[0]}"
-                 if spe.skin_msv is not None else ""),
+              f"- Skin event dose (RBE 1.5 × absorbed, 0–0.5 cm shell): {skin_txt}"
+              + (_spe_pm(spe, "skin_rbe") + f" — {_spe_skin_note(spe)[0]}"
+                 if spe.skin_mgy_eq is not None else ""),
+              f"- Skin event dose-equivalent (NASA Q, reference): "
+              + (f"{spe.skin_msv:.0f} mSv" if spe.skin_msv is not None else "n/a"),
               f"- Absorbed dose (BFO): {spe.event_mgy:.2f} mGy",
               f"- RBE (BFO, NCRP-132 proton): {s['quality_factor']:.2f}",
               f"- 30-day BFO limit: {s['limit_mSv']:.0f} {spe.unit} "

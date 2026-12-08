@@ -72,14 +72,16 @@ class TestSpeEvent(unittest.TestCase):
                                    1.0, delta=0.01, msg=s.event)
 
     def test_deep_dose_rises_with_hardness(self):
-        bfo = [dosimetry.assess_spe(self.result, s, skin=False).bfo_msv
+        bfo = [dosimetry.assess_spe(self.result, s, skin=False).bfo_mgy_eq
                for s in self.events]
         self.assertTrue(bfo[0] < bfo[1] < bfo[2],
                         f"BFO dose not monotone in hardness behind thick wall: {bfo}")
 
     def test_quality_factor_falls_with_hardness_behind_thick_wall(self):
-        q = [dosimetry.assess_spe(self.result, s, skin=False).bfo_quality_factor
-             for s in self.events]
+        def q_bfo(s):     # NASA-Q mean quality factor of the BFO (3-6 cm) shell
+            sh = dosimetry.fold_spe(s, self.result.spec)["shells"][dosimetry.SPE_BFO_SHELL]
+            return sh["N"][0] / sh["D"][0]
+        q = [q_bfo(s) for s in self.events]
         self.assertTrue(q[0] > q[1] > q[2],
                         f"BFO quality factor not falling with hardness: {q}")
 
@@ -94,10 +96,10 @@ class TestSpeEvent(unittest.TestCase):
             beam = dosimetry.assess_spe(
                 self.result, dataclasses.replace(s, sky_fraction=dosimetry.SPE_SKY_BEAMED),
                 skin=False)
-            self.assertAlmostEqual(beam.bfo_msv, 2 * iso.bfo_msv, places=9)
+            self.assertAlmostEqual(beam.bfo_mgy_eq, 2 * iso.bfo_mgy_eq, places=9)
+            self.assertAlmostEqual(beam.effective_msv, 2 * iso.effective_msv, places=9)
             self.assertAlmostEqual(beam.skin_msv, 2 * iso.skin_msv, places=9)
-            self.assertAlmostEqual(beam.bfo_quality_factor, iso.bfo_quality_factor,
-                                   places=12)   # exp/log depth interp: last-bit only
+            self.assertEqual(beam.quality_factor, dosimetry.SPE_BFO_RBE)   # RBE fixed
 
     def test_material_indicative_flag(self):
         # 100 cm poly = 94 g/cm2, beyond the poly SPE kernel grid (75): Al fold, amber
@@ -115,9 +117,43 @@ class TestSpeEvent(unittest.TestCase):
 
     def test_hard_event_is_the_shielded_worst_case(self):
         # The default (WORST_CASE_SPE) must be the worst at the deep shell.
-        bfo = {s.event: dosimetry.assess_spe(self.result, s, skin=False).bfo_msv
+        bfo = {s.event: dosimetry.assess_spe(self.result, s, skin=False).bfo_mgy_eq
                for s in self.events}
         self.assertEqual(max(bfo, key=bfo.get), WORST_CASE_SPE.event)
+
+
+class TestBfoQuantity(unittest.TestCase):
+    """Review 2026-12-08 #1: BFO = RBE 1.5 x absorbed dose of the 3-6 cm shell, in
+    mGy-Eq (NASA-STD-3001 250 mGy-Eq 30-day limit); effective dose alongside."""
+
+    def test_bfo_is_rbe_times_mid_shell_absorbed(self):
+        spec = HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
+                           walls=[WallLayer("aluminium", 1.0)])
+        a = dosimetry.assess_spe(_Result(spec), WORST_CASE_SPE, skin=False)
+        mid = dosimetry.fold_spe(WORST_CASE_SPE, spec)["shells"]["mid"]["D"][0]
+        self.assertEqual(a.headline, "bfo")
+        self.assertEqual(a.unit, "mGy-Eq")
+        self.assertAlmostEqual(a.bfo_mgy_eq, 1.5 * mid * 1e3, places=9)
+        self.assertAlmostEqual(a.event_msv, a.bfo_mgy_eq, places=9)   # headline = BFO
+        self.assertEqual(dosimetry.assess_spe(_Result(spec), WORST_CASE_SPE).unit, "mSv")
+
+    def test_thin_wall_bfo_no_longer_understated(self):
+        # behind 1 cm Al the soft Aug-1972 event: 3-6 cm RBE dose well above the old
+        # 6-11 cm NASA-H (the understatement the review found)
+        spec = HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
+                           walls=[WallLayer("aluminium", 1.0)])
+        a = dosimetry.assess_spe(_Result(spec), SOFT_SPE, skin=False)
+        self.assertGreater(a.bfo_mgy_eq, 1.5 * a.deep_msv)
+
+    def test_effective_is_organ_weighted(self):
+        spec = HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
+                           walls=[WallLayer("aluminium", 20.0)])
+        a = dosimetry.assess_spe(_Result(spec), WORST_CASE_SPE, skin=False)
+        f = dosimetry.fold_spe(WORST_CASE_SPE, spec)
+        org = dosimetry._load_spe_depth_kernel("aluminium")["meta"]["organs"]
+        e = sum(w * f["shells"][sh]["N"][0] for sh, w in org) * 1e3
+        self.assertAlmostEqual(a.effective_msv, e, places=9)
+        self.assertAlmostEqual(sum(w for _s, w in org), 1.0, places=9)
 
 
 class TestK2021Shipped(unittest.TestCase):

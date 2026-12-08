@@ -39,7 +39,7 @@ class LowESensitivity(unittest.TestCase):
             spec = HabitatSpec(name="al", shape="dome", inner_radius_cm=250.0,
                                walls=[WallLayer("aluminium", 20.0)])
         a = dosimetry.assess_spe(R(), WORST_CASE_SPE, skin=False)
-        self.assertAlmostEqual(lowE.fold("feb1956", "base", 54.0)["deep"], a.bfo_msv,
+        self.assertAlmostEqual(lowE.fold("feb1956", "base", 54.0)["deep"], a.deep_msv,
                                places=9)
 
     def test_eva_suit_insensitive(self):

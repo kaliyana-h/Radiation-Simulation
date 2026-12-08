@@ -168,7 +168,8 @@ class RunResume(unittest.TestCase):
             return f
         kernel = {"git": "g1", "E19": 176.5, "D19": 0.3, "Q19": 2.0,
                   "E50": 150.0, "D50": 0.25, "Q50": 1.81}
-        spe = {"git": "g1", "bfo_msv": 44.1, "skin_msv": 55.4, "bfo_rel": 0.21}
+        spe = {"git": "g1", "bfo_mgy_eq": 39.2, "skin_msv": 55.4, "bfo_rel": 0.21,
+               "effective_msv": 45.3}
         fakes = [V.Step("kernel", "kernel", True, "", fake("kernel", kernel)),
                  V.Step("spe", "spe", True, "", fake("spe", spe))]
         with tempfile.TemporaryDirectory() as d, \

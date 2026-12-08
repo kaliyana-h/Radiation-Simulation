@@ -15,7 +15,8 @@ Flags, in display order:
 """
 from __future__ import annotations
 
-from .dosimetry import DEFAULT_QUALITY_FACTOR, areal_density_confidence
+from .dosimetry import (DEFAULT_QUALITY_FACTOR, NASA_Q_ORGAN_RATIO,
+                        areal_density_confidence)
 
 NEAR_GATE_FRAC = 0.20          # +/-20% of the crossover areal density
 DEFAULT_CROSSOVER_GCM2 = 19.0  # kernel meta "crossover_gcm2" (all shipped kernels)
@@ -68,12 +69,23 @@ GATE_STEP = 1.221          # kernel->flood headline step at the 19 g/cm2 crossov
                            # with the 22 cm kernel, 1.196 on 2026-11-05 (flood 218.4),
                            # ~1.4 before the tail promotion (paper/tail_vs_flood.py,
                            # gate_ratio_decompose.py)
+# GATE_STEP is NOT a like-for-like engine disagreement: the flood headline is the
+# habitat-LINING dose equivalent H, the kernel headline the organ-weighted
+# EFFECTIVE dose E, both on ICRP-60 Q(L). Same Q convention, different quantity
+# (review 2026-12-08 #3). Split, approximately: the like-for-like engine step
+# (kernel sphere vs flood phantom, paper/qbar_breakdown.py: agree 0.983 at 50,
+# Q 2.106 vs 2.229 at 19) is ~1.10; the remaining ~1.11 is the lining-H -> organ-E
+# quantity switch (skin-lining H/He Q and the regolith-albedo neutron share, which
+# the kernel has no floor for). Reported for transparency; the band term still
+# uses the full GATE_STEP, so no number moves.
+GATE_STEP_ENGINE = 1.10    # approximate (review estimate), not a fitted value
+GATE_STEP_QUANTITY = GATE_STEP / GATE_STEP_ENGINE
 # Flux below the kernel's lowest energy node is dropped by the fold (kernel engine
 # only; the flood transports the full spectrum). Bounded 2026-11-20 as an UPPER
 # limit of the low read: <=5% bare, <=3% at 2.025 g/cm2, 0 from 10 g/cm2 up (those
 # low-energy ions stop in the wall). Piecewise-linear between the kernel anchors.
 BOTTOM_NODE_BIAS = ((0.0, 0.05), (2.025, 0.03), (10.0, 0.0))
-NASA_Q_RATIO = 1.20        # ICRP-60 -> NASA/Cucinotta Q at the organ level (Option C
+NASA_Q_RATIO = NASA_Q_ORGAN_RATIO  # 1.20, ICRP-60 -> NASA/Cucinotta Q at the organ level (Option C
                            # i3); a CONVENTION choice, reported, not added to the band
 # Flood normalisation: the shipped CAL 0.94932 is a historical re-anchor; the
 # geometric gauge ray-trace and the PC per-species measure give CAL_phys ~0.999
@@ -263,7 +275,9 @@ def systematic_band(ad_gcm2: float, engine: str,
         step = 1 + (GATE_STEP - 1) * w
         # the kernel reads low of the flood at the hand-off, the flood high
         lo, hi = (1.0, step) if engine == "kernel" else (1 / step, 1.0)
-        terms.append({"key": "gate", "label": "engine hand-off",
+        terms.append({"key": "gate",
+                      "label": (f"engine hand-off (≈×{GATE_STEP_ENGINE:.2f} engine · "
+                                f"≈×{GATE_STEP_QUANTITY:.2f} lining H → organ E)"),
                       "lo": lo, "hi": hi, "kind": "bias", "in_band": True})
     terms.append({"key": "q_model", "label": "quality-factor convention (NASA Q)",
                   "lo": 1.0, "hi": NASA_Q_RATIO, "kind": "bias", "in_band": False})

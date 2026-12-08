@@ -87,7 +87,8 @@ Z_PASS, Z_WARN = 2.0, 3.0
 # ---------------------------------------------------------------------------
 BASELINES = {
     "kernel.E19": (176.5, None, "2026-12-08", "kernel E@19 after 20 g/cm2 anchor"),
-    "spe.feb_bfo": (44.1, None, "2026-12-02", "laptop fold = PC GUI 44"),
+    "spe.feb_bfo": (39.2, None, "2026-12-08", "RBE1.5 x D 3-6 cm shell (was 44.1 deep NASA-H)"),
+    "spe.feb_eff": (45.3, None, "2026-12-08", "NASA-Q effective, laptop fold"),
     "phi54.D400": (0.250, 0.03, "2026-12-02", "PC GUI 200 mm dome"),
     "phi54.Q400": (2.29, 0.03, "2026-12-02", "PC GUI 200 mm dome"),
     "phi54.E400": (207.9, 0.03, "2026-11-17", "phi sweep (plain beam)"),
@@ -232,9 +233,15 @@ def rows_xcheck(kernel: Optional[dict], flood: Optional[dict]) -> list:
 
 def rows_spe(raw: dict) -> list:
     rel = raw.get("bfo_rel")
-    return [Row("spe.feb_bfo", "spe", "Feb-1956 BFO, 200 mm Al dome", raw["bfo_msv"],
-                sigma=None, unit="mSv", note=f"fold; MC+spectrum +-{100 * rel:.0f}%"
-                if rel else "fold"),
+    rows = []
+    if "bfo_mgy_eq" in raw:   # pre-2026-12-08 runs stored the 6-11 cm NASA-H "bfo_msv"
+        rows.append(Row("spe.feb_bfo", "spe", "Feb-1956 BFO (RBE 1.5 x D, 3-6 cm), "
+                        "200 mm Al dome", raw["bfo_mgy_eq"], sigma=None, unit="mGy-Eq",
+                        note=f"fold; MC+spectrum +-{100 * rel:.0f}%" if rel else "fold"))
+    if raw.get("effective_msv") is not None:
+        rows.append(Row("spe.feb_eff", "spe", "Feb-1956 effective (NASA Q), 200 mm Al "
+                        "dome", raw["effective_msv"], unit="mSv"))
+    return rows + [
             Row("spe.feb_skin", "spe", "Feb-1956 skin, 200 mm Al dome", raw["skin_msv"],
                 unit="mSv")]
 
@@ -433,7 +440,8 @@ def step_spe(args) -> dict:
     r = _R()
     r.spec = spe_dome_spec()
     a = D.assess_spe(r, WORST_CASE_SPE, skin=False)
-    return {"git": _git(), "bfo_msv": a.bfo_msv, "skin_msv": a.skin_msv,
+    return {"git": _git(), "bfo_mgy_eq": a.bfo_mgy_eq, "skin_msv": a.skin_msv,
+            "effective_msv": a.effective_msv,
             "bfo_rel": a.bfo_total_rel_err, "kernel_material": a.kernel_material,
             "spectrum": a.spectrum}
 

@@ -1148,6 +1148,9 @@ if __name__ == "__main__":
         print(f"converged: dose={job.result.dose_gy:.3e} Gy "
               f"+/-{job.result.dose_rel_err:.0%} over {job.result.n_batches} batches "
               f"({job.result.total_primaries} primaries)")
-        print(f"crew dose: {a.mission_msv:.0f} mSv/yr -> {a.verdict()}")
+        from .dosimetry import career_basis
+        ca, lbl = career_basis(a)
+        print(f"crew dose: {a.mission_msv:.0f} mSv/yr (ICRP-60) -> NASA career on "
+              f"{lbl}: {ca.mission_msv:.0f} mSv -> {ca.verdict()}")
     else:
         print("job failed:", job.error)

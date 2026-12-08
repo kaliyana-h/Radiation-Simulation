@@ -288,6 +288,7 @@ GCR_COMPOSITION = [
 # Reference exposure limits (whole-body effective dose, mSv).
 DOSE_LIMITS_MSV = {
     "nasa_30day":  250.0,     # NASA-STD-3001 30-day BFO limit, mGy-Eq (RBE-weighted D)
+    "nasa_30day_skin": 1500.0,  # NASA-STD-3001 30-day skin limit, mGy-Eq
     "nasa_annual": 500.0,     # legacy NCRP-132 annual BFO limit; not used for verdicts
     "career":      600.0,     # NASA career limit (3% REID, lower bound)
     "esa_career": 1000.0,     # ESA/Roscosmos career limit
@@ -907,6 +908,33 @@ class DoseAssessment:
             "fraction_of_limit": round(self.fraction_of(limit_key), 3),
             "verdict": self.verdict(limit_key),
         }
+
+
+# ICRP-60 -> NASA/Cucinotta Q at the ORGAN level (Option C i3, measured 1.20).
+# Only used where no NASA-Q twin was scored (the thin-wall kernel fold bakes
+# ICRP-60 Q into its organ shells). A convention ratio, never a fit.
+NASA_Q_ORGAN_RATIO = 1.20
+
+
+def career_basis(a_icrp: Optional["DoseAssessment"],
+                 a_nasa: Optional["DoseAssessment"] = None):
+    """(assessment, label) the NASA CAREER limit is judged on.
+
+    NASA-STD-3001's 600 mSv career limit is an effective dose evaluated with the
+    NASA/Cucinotta quality factor, so judging an ICRP-60 Q(L) number against it
+    reads ~15-20% optimistic (review 2026-12-08 #7). The verdict therefore uses:
+      * the scored NASA-Q twin (same transport, only Q differs) when present;
+      * else the ICRP assessment with Q x NASA_Q_ORGAN_RATIO (organ-level, kernel).
+    The ICRP number stays the displayed headline (and the ESA/Roscosmos basis);
+    this only changes which number the NASA limit row divides. Post-hoc policy
+    comparison -- nothing feeds back into transport or the fold (target-blind)."""
+    if a_nasa is not None:
+        return a_nasa, "NASA-Q (scored twin)"
+    if a_icrp is None:
+        return None, None
+    return (dataclasses.replace(a_icrp,
+                                quality_factor=a_icrp.quality_factor * NASA_Q_ORGAN_RATIO),
+            f"NASA-Q est. (ICRP-60 × {NASA_Q_ORGAN_RATIO:.2f}, organ level)")
 
 
 def _doseeq_attr(skin: bool, qf: str) -> str:
@@ -2236,6 +2264,11 @@ class SPEAssessment:
     bfo_below_fit_fraction: Optional[float] = None
     skin_below_fit_fraction: Optional[float] = None
     bfo_rel_err: Optional[float] = None       # BFO shell MC error (rel_err = headline shell)
+    # skin in the unit of NASA's 30-day skin limit (1500 mGy-Eq = RBE x absorbed, review
+    # 2026-12-08): the RBE-weighted skin shell takes the ABSORBED-dose (D) spectrum
+    # uncertainty and below-fit share, not the NASA-Q (N) ones.
+    skin_rbe_spectrum_uncert: Optional[float] = None
+    skin_rbe_below_fit_fraction: Optional[float] = None
 
     @property
     def total_rel_err(self) -> Optional[float]:
@@ -2329,8 +2362,27 @@ class SPEAssessment:
         return "mGy-Eq" if self.headline == "bfo" else "mSv"
 
     @property
+    def skin_mgy_eq(self) -> Optional[float]:
+        """Skin dose in mGy-Eq (RBE 1.5 x absorbed, 0-0.5 cm shell, body-averaged) --
+        the quantity NASA's 30-day skin limit (1500 mGy-Eq) is written in."""
+        if self.skin_dose_gy is None:
+            return None
+        return self.skin_dose_gy * self.bfo_rbe * 1.0e3
+
+    @property
+    def skin_rbe_rel_err(self) -> Optional[float]:
+        """MC error of skin_mgy_eq (the skin shell's absorbed-dose error)."""
+        return self.skin_rel_err
+
+    def skin_fraction_of_limit(self) -> Optional[float]:
+        """skin_mgy_eq / the 1500 mGy-Eq 30-day skin limit."""
+        v = self.skin_mgy_eq
+        return None if v is None else v / DOSE_LIMITS_MSV["nasa_30day_skin"]
+
+    @property
     def skin_msv(self) -> Optional[float]:
-        """Skin/surface dose-equivalent (NASA 30-day skin limit 1500 mSv)."""
+        """Skin NASA-Q dose-equivalent [mSv] (reference; the skin LIMIT is judged on
+        skin_mgy_eq)."""
         if self.skin_dose_gy is None or self.skin_quality_factor is None:
             return None
         return self.skin_dose_gy * self.skin_quality_factor * 1.0e3
@@ -2455,6 +2507,8 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         bfo_below_fit_fraction=pick(bl, SPE_BFO_SHELL, "D"),
         skin_below_fit_fraction=pick(bl, "skin", "N"),
         bfo_rel_err=(bd_sem / bd) if bd else None,
+        skin_rbe_spectrum_uncert=pick(du, "skin", "D"),
+        skin_rbe_below_fit_fraction=pick(bl, "skin", "D"),
     )
 
 

@@ -1094,8 +1094,11 @@ class TestSpeKernelFold(unittest.TestCase):
         # feb1956 behind 147.5 g/cm^2, depth kernel, sky 0.5, shipped K2021 spectrum
         # (2026-11-29; legacy King gave BFO N 10.82, skin N 22.47 mSv). 2026-12-02
         # fold-then-interpolate in depth (147.5 is between the 100/150 grid depths):
-        # 17.35 -> 17.55, skin 33.90 -> 34.44 (per-node blend read low)
-        self.assertAlmostEqual(a.event_msv, 17.55, delta=0.3)   # headline = BFO
+        # 17.35 -> 17.55, skin 33.90 -> 34.44 (per-node blend read low). 2026-12-08:
+        # BFO = RBE 1.5 x absorbed of the 3-6 cm shell in mGy-Eq (was the 6-11 cm
+        # NASA-Q H 17.55 mSv; the old quantity stays as deep_msv)
+        self.assertAlmostEqual(a.event_msv, 11.14, delta=0.2)   # headline = BFO mGy-Eq
+        self.assertAlmostEqual(a.deep_msv, 17.55, delta=0.3)
         self.assertAlmostEqual(a.skin_msv, 34.44, delta=0.5)
         self.assertGreater(a.skin_msv, a.event_msv)           # skin > BFO (depth)
         self.assertLess(a.fraction_of("nasa_30day"), 0.1)     # far under the limit
