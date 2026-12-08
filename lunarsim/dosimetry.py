@@ -287,7 +287,7 @@ GCR_COMPOSITION = [
 
 # Reference exposure limits (whole-body effective dose, mSv).
 DOSE_LIMITS_MSV = {
-    "nasa_30day":  250.0,     # NASA short-term BFO limit
+    "nasa_30day":  250.0,     # NASA-STD-3001 30-day BFO limit, mGy-Eq (RBE-weighted D)
     "nasa_annual": 500.0,     # legacy NCRP-132 annual BFO limit; not used for verdicts
     "career":      600.0,     # NASA career limit (3% REID, lower bound)
     "esa_career": 1000.0,     # ESA/Roscosmos career limit
@@ -1234,6 +1234,8 @@ def _load_gcr_thinwall_kernel_perelem_material(material: str) -> dict:
 # built through the EVASuit laminate and absorbs the thin LCVG liner via areal
 # density, so both suit layers count as its calibration family.
 _GCR_KERNEL_FAMILIES = {"evasuit": ("evasuit", "lcvg")}
+# A material kernel folds a design only when its family fills this share of the column.
+GCR_MATERIAL_MIN_FRACTION = 0.8
 
 
 def _has_gcr_kernel(material: str) -> bool:
@@ -1258,36 +1260,70 @@ def _gcr_thinwall_kernel_path(material: str = "aluminium") -> Path:
     return path
 
 
+def _gcr_kernel_grid(material: str) -> tuple:
+    """(min, max) areal density [g/cm^2] of the kernel fold_gcr_thinwall would load
+    for `material` under the active model (same dispatch as the fold)."""
+    pe = current_model().perelement == "perelement"
+    if pe and _has_perelem_material_kernel(material):
+        K = _load_gcr_thinwall_kernel_perelem_material(material)
+    elif pe and _has_perelem_kernel():
+        K = _load_gcr_thinwall_kernel_perelem()
+    else:
+        K = _load_gcr_thinwall_kernel(material)
+    g = [p["wall_gcm2"] for p in K["points"]]
+    return float(min(g)), float(max(g))
+
+
 def _gcr_calibration_material(spec) -> str:
-    """Which thin-wall kernel this design folds against. A suit-laminate wall uses the
-    EVA kernel and a polyethylene wall the poly kernel, each once it is shipped; every
-    other wall (and any suit/poly design where that kernel is still absent) folds
-    against the aluminium kernel."""
-    from .spec import SUIT_MATERIALS
-    if (any(w.material in SUIT_MATERIALS for w in spec.walls)
-            and (_has_gcr_kernel("evasuit") or _has_perelem_material_kernel("evasuit"))):
-        return "evasuit"
-    if (any(w.material == "polyethylene" for w in spec.walls)
-            and (_has_gcr_kernel("polyethylene") or _has_perelem_material_kernel("polyethylene"))):
-        return "polyethylene"
+    """Which thin-wall kernel this design folds against. A material kernel (the suit
+    laminate, polyethylene) is used only when it is shipped, its family makes up
+    >= GCR_MATERIAL_MIN_FRACTION of the WHOLE column (walls + any buried overburden,
+    the same column the fold's areal density uses) and that areal density lies inside
+    the kernel's anchor grid -- the rule _spe_kernel_material applies on the SPE side.
+    Everything else folds against aluminium. (Review 2026-12-08: the old any-wall rule
+    sent an Al dome with a 0.5 cm suit liner onto the 0-1 g/cm2 EVA kernel, which
+    clamped and read +28%, and a 3% poly liner onto the poly kernel.)"""
+    if not getattr(spec, "walls", None):
+        return "aluminium"
+    ad = spec.areal_density_gcm2()
+    for material in ("evasuit", "polyethylene"):
+        if not (_has_gcr_kernel(material) or _has_perelem_material_kernel(material)):
+            continue
+        family = _GCR_KERNEL_FAMILIES.get(material, (material,))
+        if _column_family_fraction(spec, family) < GCR_MATERIAL_MIN_FRACTION:
+            continue
+        lo, hi = _gcr_kernel_grid(material)
+        if lo <= ad <= hi:
+            return material
     return "aluminium"
 
 
-def _calibration_areal_fraction(spec, material: str) -> float:
-    """Fraction of the wall's areal density belonging to the kernel's calibration
-    family (aluminium; or the suit laminate for the EVA kernel, which folds LCVG in via
-    areal density). 1.0 when the family fills the wall; lower for mixed walls, which
-    still fold but are flagged indicative (the R(E) transport was measured through the
-    calibration material)."""
+def _column_family_fraction(spec, family) -> float:
+    """Fraction of the design's areal-density column (walls + any buried overburden,
+    the column areal_density_gcm2 sums) made of the materials in `family`. Shared by
+    the GCR and SPE kernel dispatch so the two cannot drift apart again."""
     from .spec import MATERIALS
-    family = _GCR_KERNEL_FAMILIES.get(material, (material,))
-    tot = cal = 0.0
+    tot = fam = 0.0
     for w in spec.walls:
         ad = MATERIALS[w.material]["density"] * w.thickness_cm
         tot += ad
         if w.material in family:
-            cal += ad
-    return cal / tot if tot else 0.0
+            fam += ad
+    if getattr(spec, "shape", None) == "buried":
+        ad = MATERIALS["regolith"]["density"] * spec.burial_depth_cm
+        tot += ad
+        if "regolith" in family:
+            fam += ad
+    return fam / tot if tot else 0.0
+
+
+def _calibration_areal_fraction(spec, material: str) -> float:
+    """Fraction of the column (walls + buried overburden) belonging to the kernel's
+    calibration family (aluminium; or the suit laminate for the EVA kernel, which
+    folds LCVG in via areal density). 1.0 when the family fills the column; lower for
+    mixed or buried columns, which still fold but are flagged indicative (the R(E)
+    transport was measured through the calibration material alone)."""
+    return _column_family_fraction(spec, _GCR_KERNEL_FAMILIES.get(material, (material,)))
 
 
 def _perelement_abundances(phi_MV: float) -> dict:
@@ -1442,14 +1478,27 @@ def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = Non
         return fa + t * (fb - fa)
 
     D_eff = E = 0.0
-    # shell-correlated effective-dose variance, interpolated like the doses
-    Evar = ip(folded[lo]["Evar"], folded[hi]["Evar"])
     rows = []
     for k, wT in organs:
         Hd = ip(folded[lo]["HD"][k], folded[hi]["HD"][k])
         Hi = ip(folded[lo]["HI"][k], folded[hi]["HI"][k])
         D_eff += wT * Hd; E += wT * Hi
         rows.append({"shell": k, "wT": wT, "absorbed_gy_s": Hd, "doseeq_sv_s": Hi})
+
+    # Effective-dose variance (review 2026-12-08 #6). The anchors are independent
+    # MC runs; ip() is E = E_lo^(1-t) E_hi^t, so the relative errors propagate as
+    # r^2 = (1-t)^2 r_lo^2 + t^2 r_hi^2 (linear blend: var = (1-t)^2 v_lo + t^2 v_hi).
+    # The old ip() of the two variances overstated the error mid-interval (<=1.38x).
+    E_lo = sum(wT * folded[lo]["HI"][k] for k, wT in organs)
+    E_hi = sum(wT * folded[hi]["HI"][k] for k, wT in organs)
+    v_lo, v_hi = folded[lo]["Evar"], folded[hi]["Evar"]
+    if lo == hi:
+        Evar = v_lo
+    elif E_lo > 0.0 and E_hi > 0.0:
+        r2 = (1 - t) ** 2 * v_lo / E_lo ** 2 + t ** 2 * v_hi / E_hi ** 2
+        Evar = r2 * E * E
+    else:
+        Evar = (1 - t) ** 2 * v_lo + t ** 2 * v_hi
 
     per_species = {}
     names = folded[lo]["per_species"].keys()
@@ -1551,8 +1600,10 @@ def _gcr_thinwall_calibrated(spec) -> bool:
     material thin wall still folds but is flagged indicative, mirroring
     _spe_kernel_calibrated on the shielding side."""
     material = _gcr_fold_material(spec)
+    lo, hi = _gcr_kernel_grid(material)
     return (_gcr_thinwall_applies(spec)
-            and _calibration_areal_fraction(spec, material) >= 0.8)
+            and lo <= spec.areal_density_gcm2() <= hi        # no end-anchor clamp
+            and _calibration_areal_fraction(spec, material) >= GCR_MATERIAL_MIN_FRACTION)
 
 
 def assess_gcr_thinwall(spec, mission_days: float = 365.0,
@@ -1918,21 +1969,8 @@ def spe_kernel_depth_range(material: str = "aluminium") -> tuple:
 
 
 def _spe_family_fraction(spec, family) -> float:
-    """Fraction of the SPE column (walls + any buried overburden, as
-    _spe_al_equivalent_fraction) made of the materials in `family`."""
-    from .spec import MATERIALS
-    tot = fam = 0.0
-    for w in spec.walls:
-        ad = MATERIALS[w.material]["density"] * w.thickness_cm
-        tot += ad
-        if w.material in family:
-            fam += ad
-    if spec.shape == "buried":
-        ad = MATERIALS["regolith"]["density"] * spec.burial_depth_cm
-        tot += ad
-        if "regolith" in family:
-            fam += ad
-    return fam / tot if tot else 0.0
+    """Fraction of the SPE column (walls + any buried overburden) made of `family`."""
+    return _column_family_fraction(spec, family)
 
 
 def _spe_kernel_material(spec) -> str:
@@ -2130,6 +2168,11 @@ def _spe_material_indicative(spec) -> bool:
 # Share of a shell's dose from protons below the K2021 fit range above which the
 # spectrum part of the +/- is shown as a floor ("extrapolated"), not a 1-sigma.
 SPE_EXTRAPOLATED_FRACTION = 0.10
+# BFO = absorbed dose of the 3-6 cm water shell (holds NASA's 5 cm BFO point; volume-
+# mean depth ~4.4 cm, so slightly conservative) x proton RBE 1.5 (NCRP-132, used by
+# NASA-STD-3001 for the 250 mGy-Eq 30-day BFO limit).
+SPE_BFO_SHELL = "mid"
+SPE_BFO_RBE = 1.5
 
 
 @dataclass
@@ -2148,11 +2191,24 @@ class SPEAssessment:
     sim_fluence_cm2: float          # event fluence folded (10 MeV-20 GeV) x sky fraction
     scenario_name: str = ""
     rel_err: Optional[float] = None
+    event: str = ""                 # make_source.SPE_EVENTS key (organ-depth caveat)
     # --- kernel-fold extras (depth-resolved acute dose) ------------------
     method: str = "kernel-fold"     # "kernel-fold" (folded R(E)) | "direct-mc" (legacy)
     calibrated: bool = True         # design sits in the kernel's shielded regime
-    bfo_dose_gy: Optional[float] = None       # deep (~5 cm) blood-forming-organ dose
-    bfo_quality_factor: Optional[float] = None
+    # Blood-forming organs: absorbed dose of the "mid" shell (3-6 cm water depth, the
+    # kernel shell that holds NASA's 5 cm BFO point), reported in mGy-Eq = RBE x D
+    # with the NCRP-132 / NASA-STD-3001 proton RBE 1.5 -- the quantity the 250 mGy-Eq
+    # 30-day limit is written in (review 2026-12-08: was the 6-11 cm "deep" shell's
+    # NASA-Q dose equivalent, which understated thin walls/EVA 1.3-2.2x).
+    bfo_dose_gy: Optional[float] = None
+    bfo_rbe: float = 1.5
+    # NASA-Q effective dose of the event, sum_T w_T H_T over the five organ shells
+    # (shown alongside the BFO number; not the gate).
+    effective_dose_sv: Optional[float] = None
+    effective_rel_err: Optional[float] = None
+    # legacy 6-11 cm "deep" shell NASA-Q dose equivalent (the pre-2026-12-08 BFO)
+    deep_dose_eq_sv: Optional[float] = None
+    headline: str = "skin"                    # "skin" (mSv, NASA-Q H) | "bfo" (mGy-Eq)
     skin_dose_gy: Optional[float] = None      # surface (~0.1 cm) shell dose
     skin_quality_factor: Optional[float] = None
     skin_rel_err: Optional[float] = None
@@ -2250,12 +2306,27 @@ class SPEAssessment:
         return self.event_dose_gy * self.quality_factor * 1.0e3
 
     @property
-    def bfo_msv(self) -> Optional[float]:
-        """Blood-forming-organ dose-equivalent -- the binding acute constraint for a
-        shielded habitat (NASA 30-day BFO limit 250 mSv). None if not folded."""
-        if self.bfo_dose_gy is None or self.bfo_quality_factor is None:
+    def bfo_mgy_eq(self) -> Optional[float]:
+        """Blood-forming-organ dose in mGy-Eq (RBE 1.5 x absorbed, 3-6 cm shell) --
+        the binding acute constraint (NASA-STD-3001 30-day BFO limit 250 mGy-Eq)."""
+        if self.bfo_dose_gy is None:
             return None
-        return self.bfo_dose_gy * self.bfo_quality_factor * 1.0e3
+        return self.bfo_dose_gy * self.bfo_rbe * 1.0e3
+
+    @property
+    def effective_msv(self) -> Optional[float]:
+        """NASA-Q effective dose of the event [mSv] (organ-shell weighted)."""
+        return None if self.effective_dose_sv is None else self.effective_dose_sv * 1.0e3
+
+    @property
+    def deep_msv(self) -> Optional[float]:
+        """Legacy 6-11 cm shell NASA-Q dose equivalent (pre-2026-12-08 'BFO')."""
+        return None if self.deep_dose_eq_sv is None else self.deep_dose_eq_sv * 1.0e3
+
+    @property
+    def unit(self) -> str:
+        """Unit of event_msv / the limit: mGy-Eq for the BFO headline, else mSv."""
+        return "mGy-Eq" if self.headline == "bfo" else "mSv"
 
     @property
     def skin_msv(self) -> Optional[float]:
@@ -2291,6 +2362,9 @@ class SPEAssessment:
             "validity_note": self.validity_note,
             "event_mGy": round(self.event_mgy, 2),
             "event_mSv": round(self.event_msv, 1),
+            "unit": self.unit,
+            "effective_mSv": (None if self.effective_msv is None
+                              else round(self.effective_msv, 1)),
             "quality_factor": round(self.quality_factor, 2),
             "event_fluence_cm2": self.event_fluence_cm2,
             "spectrum": self.spectrum,
@@ -2313,7 +2387,9 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
 
     `result` supplies only the design geometry (result.spec); its SPE MC dose is not
     used. skin=True makes the headline the SKIN shell; the deep blood-forming-organ
-    dose -- the binding acute constraint -- is always populated (bfo_msv). The
+    dose -- the binding acute constraint -- is always populated (bfo_mgy_eq). With
+    skin=False the headline IS that BFO number: event_dose_gy = the 3-6 cm shell's
+    absorbed dose, quality_factor = the RBE 1.5, so event_msv is in mGy-Eq. The
     scenario's sky_fraction (0.5 isotropic default, 1.0 beamed upper bound) scales
     every dose linearly. Returns None only if the geometry is missing."""
     spec = getattr(result, "spec", None)
@@ -2324,19 +2400,22 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
     shells = fold["shells"]
     sd, sd_sem = shells["skin"]["D"]
     sn, _ = shells["skin"]["N"]         # NASA/Cucinotta dose-equivalent
-    dd, dd_sem = shells["deep"]["D"]
+    bd, bd_sem = shells[SPE_BFO_SHELL]["D"]
     dn, _ = shells["deep"]["N"]
+    organs = _load_spe_depth_kernel(fold["kernel_material"])["meta"]["organs"]
+    e_n = sum(w * shells[sh]["N"][0] for sh, w in organs)
+    e_sem = math.sqrt(sum((w * shells[sh]["N"][1]) ** 2 for sh, w in organs))
 
-    # headline shell follows the `skin` flag (backward compat); both shells are
-    # always populated so the caller can show skin and BFO side by side.
-    hd, hd_sem, hn = (sd, sd_sem, sn) if skin else (dd, dd_sem, dn)
-    # spectrum uncertainty / below-fit share of the dose-EQUIVALENT (N, the
-    # quantity every SPE mSv number is made of)
+    # headline: skin (NASA-Q dose equivalent, mSv) or BFO (RBE x absorbed, mGy-Eq);
+    # both are always populated so the caller can show skin and BFO side by side.
     du, bl = fold["spectrum_uncert_shells"], fold["below_fit_shells"]
-    su = {sh: (du[sh]["N"] if du else None) for sh in ("skin", "deep")}
-    sb = {sh: (bl[sh]["N"] if bl else None) for sh in ("skin", "deep")}
-    head = "skin" if skin else "deep"
-    eff_q = (hn / hd) if hd else quality_factor
+    pick = (lambda tab, sh, q: (tab[sh][q] if tab else None))
+    if skin:
+        hd, hd_sem, eff_q = sd, sd_sem, ((sn / sd) if sd else quality_factor)
+        h_su, h_sb = pick(du, "skin", "N"), pick(bl, "skin", "N")
+    else:
+        hd, hd_sem, eff_q = bd, bd_sem, SPE_BFO_RBE
+        h_su, h_sb = pick(du, SPE_BFO_SHELL, "D"), pick(bl, SPE_BFO_SHELL, "D")
     rel_err = (hd_sem / hd) if hd else None
 
     return SPEAssessment(
@@ -2346,10 +2425,15 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         sim_fluence_cm2=fold["folded_cm2"],
         scenario_name=scenario.name,
         rel_err=rel_err,
+        event=getattr(scenario, "event", "") or "",
         method="kernel-fold",
         calibrated=fold["in_grid"],
-        bfo_dose_gy=dd,
-        bfo_quality_factor=(dn / dd) if dd else None,
+        bfo_dose_gy=bd,
+        bfo_rbe=SPE_BFO_RBE,
+        effective_dose_sv=e_n,
+        effective_rel_err=(e_sem / e_n) if e_n else None,
+        deep_dose_eq_sv=dn,
+        headline="skin" if skin else "bfo",
         skin_dose_gy=sd,
         skin_quality_factor=(sn / sd) if sd else None,
         skin_rel_err=(sd_sem / sd) if sd else None,
@@ -2364,13 +2448,13 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         material_indicative=_spe_material_indicative(spec),
         spectrum=fold["spectrum"],
         spectrum_label=fold["spectrum_label"],
-        spectrum_uncert=su[head],
-        bfo_spectrum_uncert=su["deep"],
-        skin_spectrum_uncert=su["skin"],
-        below_fit_fraction=sb[head],
-        bfo_below_fit_fraction=sb["deep"],
-        skin_below_fit_fraction=sb["skin"],
-        bfo_rel_err=(dd_sem / dd) if dd else None,
+        spectrum_uncert=h_su,
+        bfo_spectrum_uncert=pick(du, SPE_BFO_SHELL, "D"),
+        skin_spectrum_uncert=pick(du, "skin", "N"),
+        below_fit_fraction=h_sb,
+        bfo_below_fit_fraction=pick(bl, SPE_BFO_SHELL, "D"),
+        skin_below_fit_fraction=pick(bl, "skin", "N"),
+        bfo_rel_err=(bd_sem / bd) if bd else None,
     )
 
 

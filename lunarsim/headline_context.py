@@ -39,7 +39,7 @@ COMBINED_ENVELOPE_NOTE = (
 
 
 # ---------------------------------------------------------------------------
-# Systematic (model) uncertainty band -- shown NEXT TO the MC ± (statistics only).
+# Systematic (model) uncertainty band -- separate from the headline ± (MC (+) phi).
 # Each term is a documented model spread, not a fit; none reads a dose target.
 # Symmetric terms combine in quadrature (log-symmetric: lo = 1/(1+s)); one-sided
 # terms are known-direction biases and multiply onto one edge only.
@@ -87,6 +87,81 @@ CAL_PHYS = 0.999
 # own-L ICRP scoring, so like NASA Q this is a convention, reported not in band.
 # Linear in depth between the two measured points, held flat outside them.
 DELTA_RAY_BIAS = ((19.0, 0.018), (54.0, 0.0034))
+# Phantom organ depth (2026-12-08, from Matthiae, Berger & Reitz 2013 Table 1, ICRP
+# reference phantoms in a spherically symmetric field): the kernel's 15 cm water
+# sphere puts its five organ shells at mean isotropic shielding 8.1-14.8 g/cm2,
+# wT-weighted ~2.3 g/cm2 SHALLOWER than the ICRP-103 organ set (15.3). Re-assigning
+# each organ to the shell whose mean shielding matches its Table 1 value gives the
+# ratio implied/shipped effective dose below. A REWEIGHT of the shipped shells, not
+# a transport result (the deepest ICRP organs sit beyond the 15 cm sphere, so it is
+# a LOWER bound on the shift). Advisory only: reported, never in the band, never
+# applied to the headline. Kernel engine only -- the flood headline is the habitat
+# lining H, not an organ effective dose. The BFO verdict is NOT affected: NASA's BFO
+# is a 5 cm point by convention and the 3-6 cm shell holds it.
+ORGAN_DEPTH_GCR = ((0.0, 1.091), (1.4, 1.057), (2.7, 1.033), (8.1, 1.008),
+                   (18.9, 0.967), (50.0, 0.960))
+# Same reweight for the SPE NASA-Q effective dose, per kernel material and event
+# (laptop, shipped SPE depth kernels). Soft events behind thin walls / the EVA suit
+# read high by up to ~3x (Aug-1972 suit 0.3 g/cm2: 0.33).
+ORGAN_DEPTH_SPE = {
+    "aluminium": {
+        "feb1956": ((0.5, .70), (1, .77), (2, .82), (5, .91), (10, .96), (20, .99),
+                    (50, .97), (100, .90), (200, .85)),
+        "oct1989": ((0.5, .60), (1, .65), (2, .71), (5, .84), (10, .91), (20, .96),
+                    (50, .94), (100, .85), (200, .85)),
+        "aug1972": ((0.5, .36), (1, .45), (2, .56), (5, .74), (10, .85), (20, .92),
+                    (50, .89), (100, .76), (200, .85)),
+    },
+    "polyethylene": {
+        "feb1956": ((0.5, .73), (2, .83), (10, 1.03), (50, .98)),
+        "oct1989": ((0.5, .62), (2, .75), (10, .98), (50, .96)),
+        "aug1972": ((0.5, .39), (2, .61), (10, .93), (50, .94)),
+    },
+    "evasuit": {
+        "feb1956": ((0.3, .68), (0.5, .72), (1, .79), (2, .85)),
+        "oct1989": ((0.3, .59), (0.5, .62), (1, .68), (2, .75)),
+        "aug1972": ((0.3, .33), (0.5, .38), (1, .48), (2, .59)),
+    },
+}
+SPE_ORGAN_DEPTH_NOTE_BELOW = 0.9   # flag the SPE effective dose when the factor < this
+
+
+def _interp_clamped(pts, x: float) -> float:
+    """Piecewise-linear through (x, y) points, held flat outside them."""
+    if x <= pts[0][0]:
+        return pts[0][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
+def organ_depth_factor_gcr(ad_gcm2: float) -> float:
+    """Implied / shipped kernel effective dose for ICRP-depth organs (advisory)."""
+    return _interp_clamped(ORGAN_DEPTH_GCR, max(ad_gcm2, 0.0))
+
+
+def spe_organ_depth_factor(ad_gcm2, event, material="aluminium"):
+    """Implied / shipped SPE effective dose for ICRP-depth organs, or None when the
+    event or depth is unknown. Unknown materials use the aluminium table (the fold
+    itself falls back to the Al kernel)."""
+    if ad_gcm2 is None:
+        return None
+    table = ORGAN_DEPTH_SPE.get(material, ORGAN_DEPTH_SPE["aluminium"])
+    pts = table.get(event)
+    if pts is None:
+        return None
+    return _interp_clamped(pts, float(ad_gcm2))
+
+
+def spe_organ_depth_note(ad_gcm2, event, material="aluminium"):
+    """Short caveat for the SPE effective-dose line, or None when the factor is
+    near 1. Advisory: the shown number is unchanged."""
+    f = spe_organ_depth_factor(ad_gcm2, event, material)
+    if f is None or f >= SPE_ORGAN_DEPTH_NOTE_BELOW:
+        return None
+    return (f"likely high: the 15 cm phantom's organs sit ~2 g/cm² shallower than "
+            f"ICRP's, ICRP-depth organs give ~×{f:.2f} (not applied; BFO unaffected)")
 
 
 def _ceiling_bias(ad_gcm2: float) -> float:
@@ -123,8 +198,8 @@ def systematic_band(ad_gcm2: float, engine: str,
 
     terms is a list of {key, label, lo, hi, kind, in_band} (multipliers; kind
     'sym' = two-sided spread, 'bias' = known-direction one-sided). The headline
-    times lo/hi brackets the model spread; MC statistics are NOT included (the GUI
-    shows them as the separate ±). Purely advisory -- never feeds the physics."""
+    times lo/hi brackets the model spread; MC statistics and phi are NOT included
+    (the GUI shows them as the separate ±). Purely advisory -- never feeds the physics."""
     if engine not in ENGINE_TEXT:
         raise ValueError(f"unknown engine {engine!r}")
     terms = [
@@ -163,8 +238,15 @@ def systematic_band(ad_gcm2: float, engine: str,
                   "label": "delta-ray Q convention (parent-ion Q, lower bound)",
                   "lo": 1.0, "hi": 1 + _delta_ray_bias(ad_gcm2),
                   "kind": "bias", "in_band": False})
+    if engine == "kernel":
+        f = organ_depth_factor_gcr(ad_gcm2)
+        terms.append({"key": "organ_depth",
+                      "label": "phantom organ depth (15 cm sphere vs ICRP organs, "
+                               "reweight, lower bound)",
+                      "lo": min(f, 1.0), "hi": max(f, 1.0),
+                      "kind": "bias", "in_band": False})
 
-    used = [t for t in terms if t["in_band"]]
+    used =[t for t in terms if t["in_band"]]
     sym = sum((t["hi"] - 1) ** 2 for t in used if t["kind"] == "sym") ** 0.5
     lo, hi = 1 / (1 + sym), 1 + sym
     for t in used:

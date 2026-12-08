@@ -43,7 +43,7 @@ from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
 from .geometry import _enclosing_radius_cm
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
-                               systematic_band, band_text)
+                               systematic_band, band_text, spe_organ_depth_note)
 from .jobs import default_runner, JobStatus, ConvergedComposition
 from .trajviz import run_cascade, build_figure
 
@@ -833,6 +833,15 @@ def _kv(k, v):
         html.Span(k, style={"color": MUTED}), html.Span(v, style={"color": INK})])
 
 
+def _band_kv(value, band):
+    """Dose Analysis row: the systematic model band (separate from the ±)."""
+    if value is None:
+        return _kv("   Systematic band (model spread)", "n/a")
+    return html.Div(_kv("   Systematic band (model spread)",
+                        f"{band_text(value, band)} (×{band['lo']:.2f}–{band['hi']:.2f})"),
+                    title=_band_tooltip(value, band), style={"cursor": "help"})
+
+
 PLACEHOLDER_METRICS = [
     html.Div(style={**CARD, "borderLeft": f"4px solid {BORDER}",
                     "background": "#161d27", "padding": "18px"}, children=[
@@ -1220,7 +1229,7 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None):
                 else "legacy King exp-in-rigidity"),
             _kv("Sky", sky),
             hz,
-            _kv("🔒 Limit", f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv (30-day BFO)"),
+            _kv("🔒 Limit", f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mGy-Eq (30-day BFO)"),
         ]
     elif scenario == "both":
         short = "Two separate gates, never summed"
@@ -1945,6 +1954,19 @@ def _envelope_note():
                            "marginBottom": "4px"})
 
 
+def _band_tooltip(score, band):
+    """Hover text for the score card's ±: the systematic model band and each term
+    behind it (multipliers). The visible ± stays brief (MC (+) phi)."""
+    rows = []
+    for t in band["terms"]:
+        rng = (f"×{t['lo']:.2f}–{t['hi']:.2f}" if t["kind"] == "sym" or t["lo"] < 1
+               else f"+{_pct(t['hi'] - 1)} one-sided")
+        rows.append(f"• {t['label']}: {rng}" + ("" if t["in_band"] else " (not in band)"))
+    return (f"± = Monte Carlo statistics (+) solar-modulation φ.\n"
+            f"Separate model spread — {band_text(score, band)} "
+            f"(×{band['lo']:.2f}–{band['hi']:.2f}):\n" + "\n".join(rows))
+
+
 def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
                 size_note=None, standards=SCORE_STANDARDS, context=None,
                 band=None, quantity="annual dose equivalent"):
@@ -1962,8 +1984,9 @@ def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
     no longer rendered on the card.
     size_note, when present, is a (colour, text) advisory that the design is
     oversized and its dose extrapolates past the validated size envelope.
-    band is accepted for signature compatibility but not rendered; the systematic
-    band is reported in the downloadable report instead."""
+    band, when present (headline_context.systematic_band), is NOT printed on the
+    card (kept tidy); it rides as the hover tooltip of the ± and is listed in the
+    Dose Analysis tab and the downloadable report."""
     style = dict(CARD)
     style.update({"borderLeft": f"4px solid {METRIC}", "background": "#161d27",
                   "padding": "18px"})
@@ -1976,12 +1999,14 @@ def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
                  children=[
             html.Span(f"{score:.1f}", style={"color": INK, "fontSize": "42px",
                                              "fontWeight": 900, "lineHeight": "1"}),
-            html.Span(f"mSv/yr{rel_txt}", style={"color": INK, "fontSize": "14px"})]),
+            html.Span(f"mSv/yr{rel_txt}",
+                      title=_band_tooltip(score, band) if band is not None else None,
+                      style={"color": INK, "fontSize": "14px",
+                             **({"cursor": "help", "textDecoration": "underline dotted"}
+                                if band is not None else {})})]),
         html.Div(caption, style={
             "color": MUTED, "fontSize": "11px", "marginTop": "6px"}),
     ]
-    # band is accepted but no longer rendered: the systematic spread lives in the
-    # downloadable report (and the Dose Analysis tab), not on the score card.
     strip = _context_strip(context)
     if strip is not None:
         children.append(strip)
@@ -2200,6 +2225,8 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
         rows.append(_kv("   NASA/Cucinotta Q cross-check (conservative)",
                         f"{cmp_nasa.annual_msv:.1f} mSv/year"))
     rows += [
+        _band_kv(head.annual_msv if head is not None else None,
+                 systematic_band(job.spec.areal_density_gcm2(), "flood")),
         _kv("Crew-phantom dose (point, diagnostic)", phantom_pt),
         _kv("Absorbed dose rate", f"{s['dose_rate_uGy_per_day'] / 1000:.4f} mGy/day"),
         _kv("Dose-equivalent rate (H = Q·D)", f"{aeq.equiv_rate_msv_day:.3f} mSv/day"),
@@ -2220,9 +2247,11 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
                  "the sweep: the flood errs conservative (safe) through the ~19–30 "
                  "g/cm² band, and the kernel just below the gate is the more "
                  "optimistic estimate; the true value sits between them near the "
-                 "gate. The systematic band on the score card carries this hand-off "
-                 "step plus the GCR-model, cross-code transport and energy-ceiling "
-                 "spreads; the ± beside the number is Monte Carlo statistics only.",
+                 "gate. The systematic band (row above; hover the score-card ±) carries "
+                 "this hand-off step plus the GCR-model, cross-code transport, "
+                 "energy-ceiling and flood-normalisation spreads; the ± beside the "
+                 "number is Monte Carlo statistics combined with the solar-modulation "
+                 "φ uncertainty.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
         html.Div("Dose is summed over the GCR ion composition (H, He, C, Si, Fe "
@@ -2302,17 +2331,19 @@ def _thinwall_size_note(calibrated, horizon_deg=0.0):
 
 def _thinwall_note(calibrated):
     """(colour, text) banner explaining the thin-wall regime; amber + 'indicative'
-    when the wall is not aluminium-dominated (folded on the Al transport kernel)."""
+    when no shipped kernel covers the column (dosimetry._gcr_thinwall_calibrated)."""
     if calibrated:
         return ("#3fb950",
                 "Thin-wall regime: dose is the phantom-matched direct-transmission "
-                "fold (aluminium kernel) folded against the free-field GCR flux — not "
+                "fold (this wall material's kernel) folded against the free-field GCR flux — not "
                 "the flood normalisation, which over-counts wall-bred secondaries when "
                 "the wall is too thin to build a full shower.")
     return ("#d29922",
-            "Thin-wall regime, non-aluminium wall: folded on the aluminium transport "
-            "kernel (this wall material's 10-ion per-element kernel is not installed), so the "
-            "absolute dose is indicative — the regime is right, the material scaling "
+            "Thin-wall regime, uncalibrated wall: no shipped kernel covers this column "
+            "(a mixed wall where no one material is ≥80% of the areal density, a buried "
+            "overburden, a material without its own kernel, or an areal density beyond "
+            "that kernel's grid), so it is folded on the aluminium transport kernel and "
+            "the absolute dose is indicative — the regime is right, the material scaling "
             "approximate. For hydrogen-rich walls such as polyethylene the aluminium "
             "proxy is expected to overstate the dose by a few to ~20%.")
 
@@ -2401,7 +2432,7 @@ def _suit_metric_cards(a, job, calibrated):
 
 def _suit_analysis_body(a, job, calibrated):
     calib_note = ("" if calibrated else
-                  "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
+                  "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
     return [
         _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
             f"{_per_hour_msv(a):.4f} mSv/h{_gcr_pm(a.rel_err, a)}"),
@@ -2458,10 +2489,11 @@ def _thinwall_analysis_body(a, job, calibrated):
         return _suit_analysis_body(a, job, calibrated)
     s = a.summary("career")
     calib_note = ("" if calibrated else
-                  "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")
+                  "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
+        _band_kv(a.annual_msv, systematic_band(job.spec.areal_density_gcm2(), "kernel")),
         _kv("Verdict (career limit)", s["verdict"]),
         _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 1000:.4f} mGy/day"),
         _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day:.3f} mSv/day"),
@@ -2490,14 +2522,15 @@ def _thinwall_analysis_body(a, job, calibrated):
 # SPE result rendering (acute single-event dose vs the 30-day limit)
 # ----------------------------------------------------------------------
 def _spe_score_card(a):
-    """The acute headline: total event dose-equivalent vs the 30-day BFO limit."""
+    """The acute headline: event BFO dose (mGy-Eq, RBE 1.5 x absorbed at ~5 cm) vs
+    the NASA-STD-3001 30-day BFO limit; NASA-Q effective dose shown alongside."""
     verdict = a.verdict("nasa_30day")
     colour = VERDICT_COLOUR.get(verdict, METRIC)
     frac = a.fraction_of("nasa_30day") * 100
     rel = _spe_pm(a, brief=True)
     if a.calibrated:
         verdict_line = (f"{verdict} · {frac:.0f}% of the "
-                        f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv 30-day BFO limit")
+                        f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} {a.unit} 30-day BFO limit")
     else:
         verdict_line = (f"NOT ASSESSED · {a.validity_note}. Shown for reference "
                         "only.")
@@ -2512,25 +2545,37 @@ def _spe_score_card(a):
                  children=[
             html.Span(f"{a.event_msv:.0f}", style={"color": colour, "fontSize": "42px",
                                                    "fontWeight": 900, "lineHeight": "1"}),
-            html.Span(f"mSv / event{rel}", style={"color": INK, "fontSize": "14px"})]),
+            html.Span(f"{a.unit} / event{rel}", style={"color": INK, "fontSize": "14px"})]),
         html.Div(verdict_line, style={
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
         html.Div(f"skin {a.skin_msv:.0f} mSv · {a.skin_msv / 1500 * 100:.0f}% of the "
                  "1500 mSv 30-day skin limit"
                  if a.skin_msv is not None else "",
                  style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
+        html.Div(f"effective dose {a.effective_msv:.0f} mSv (NASA Q) · counts toward "
+                 "the career limit"
+                 + (" · ⚠ likely high (organ depth)" if _spe_organ_note(a) else "")
+                 if a.effective_msv is not None else "",
+                 style={"color": MUTED, "fontSize": "11px", "marginTop": "2px"}),
     ])
+
+
+def _spe_organ_note(a):
+    """Organ-depth caveat for the SPE effective dose (advisory, number unchanged)."""
+    return spe_organ_depth_note(getattr(a, "kernel_wall_gcm2", None),
+                                getattr(a, "event", ""),
+                                getattr(a, "kernel_material", "aluminium"))
 
 
 def _spe_metric_cards(a, job):
     return [
         _spe_score_card(a),
         metric_card("Absorbed dose, BFO (event)", f"{a.event_mgy:.2f} mGy",
-                    "deep (~5 cm) organ total, folded behind the shield"),
-        metric_card("Quality factor, BFO", f"{a.quality_factor:.2f}",
-                    "NASA/Cucinotta Q of the proton field at the deep shell"),
+                    "3–6 cm (~5 cm) organ shell, folded behind the shield"),
+        metric_card("RBE, BFO", f"{a.quality_factor:.2f}",
+                    "proton RBE (NCRP-132 / NASA-STD-3001): mGy-Eq = RBE × mGy"),
         metric_card("30-day BFO limit",
-                    f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} mSv",
+                    f"{DOSE_LIMITS_MSV['nasa_30day']:.0f} {a.unit}",
                     f"event delivers {a.fraction_of('nasa_30day') * 100:.1f}% of it"),
     ]
 
@@ -2545,11 +2590,15 @@ def _spe_analysis_body(a, job):
     calib_note = f"  ⚠ {a.validity_note}" if a.validity_note else ""
     skin_err = _spe_pm(a, "skin") if a.skin_msv is not None else ""
     return [
-        _kv("◆ BFO EVENT DOSE-EQUIVALENT", f"{a.event_msv:.0f} mSv{_spe_pm(a)}"),
+        _kv("◆ BFO EVENT DOSE", f"{a.event_msv:.0f} {a.unit}{_spe_pm(a)}"),
         _kv("Verdict (30-day BFO limit)", verdict),
         _kv("Skin dose-equivalent (event)", skin_line + skin_err),
         _kv("Absorbed dose, BFO (event)", f"{a.event_mgy:.1f} mGy"),
-        _kv("Quality factor, BFO (NASA/Cucinotta)", f"{a.quality_factor:.2f}"),
+        _kv("RBE, BFO (NCRP-132 proton)", f"{a.quality_factor:.2f}"),
+        _kv("Effective dose (event, NASA Q)",
+            (f"{a.effective_msv:.0f} mSv"
+             + (f"  ⚠ {_spe_organ_note(a)}" if _spe_organ_note(a) else ""))
+            if a.effective_msv is not None else "n/a"),
         _kv("Fraction of 30-day BFO limit", f"{s['fraction_of_limit'] * 100:.1f} %"),
         _kv("Event proton fluence (>30 MeV, free space)",
             f"{a.event_fluence_cm2:.1e} /cm²"),
@@ -2570,7 +2619,9 @@ def _spe_analysis_body(a, job):
                  "depth-resolved response kernel R(E, depth) (229 proton energies "
                  "10 MeV–20 GeV, 0–200 g/cm² aluminium, per-organ NASA/ICRP quality "
                  "factors baked in), interpolated to this wall's areal density. BFO is "
-                 "the deep (~5 cm) shell; skin is the surface shell. An isotropic event "
+                 "the 3–6 cm shell (holds NASA's 5 cm point) as RBE 1.5 × absorbed "
+                 "dose in mGy-Eq, the unit of the NASA-STD-3001 limit; skin is the "
+                 "surface shell; the effective dose weights all five shells. An isotropic event "
                  "reaches the surface from half the sky (fraction 0.5); 'beamed' folds "
                  "the full free-space fluence (1.0) as an upper bound. "
                  "Limits of this estimate: the kernel is an aluminium shell in vacuum "
@@ -2586,8 +2637,15 @@ def _spe_analysis_body(a, job):
                  "depth and the GLEs are added linearly (treated as fully correlated: "
                  "same neutron-monitor method), not averaged down. When ≥10% of a "
                  "dose comes from protons below 30 MeV the ± is marked '≥' — that "
-                 "part has no quoted error. Not in the ±: the missing regolith floor "
-                 "albedo and the sky-fraction choice above.",
+                 "part has no quoted error. Organ depth: the 15 cm water-sphere phantom "
+                 "puts its organ shells ~2 g/cm² shallower (wT-weighted) than the "
+                 "ICRP reference phantoms (Matthiä, Berger & Reitz 2013), so the "
+                 "effective dose of a soft event behind thin walls or the EVA suit "
+                 "reads high, by up to ~3× (Aug 1972 in the suit); it is flagged, not "
+                 "corrected. The BFO verdict is unaffected (NASA's BFO is the 5 cm "
+                 "point the 3–6 cm shell holds). Not in the ±: the missing regolith "
+                 "floor albedo, the phantom organ depth, and the sky-fraction choice "
+                 "above.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2663,7 +2721,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                 L.append(f"- Provenance: `{provenance_str(head.provenance)}`")
             L += ["- Regime: thin-wall phantom-matched fold (suit laminate)"
                   + ("" if thinwall else
-                     "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only"),
+                     "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only"),
                   f"- Statistics: {job.result.n_batches} batches, "
                   f"{job.result.total_primaries:,} primaries, "
                   f"{job.result.wall_seconds:.0f}s", ""]
@@ -2697,7 +2755,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
         engine = "kernel" if thinwall is not None else "flood"
         band = systematic_band(spec.areal_density_gcm2(), engine)
         L.append(f"- Systematic band: {band_text(head.annual_msv, band)} "
-                 f"(×{band['lo']:.2f}–{band['hi']:.2f}; MC ± is statistics only)")
+                 f"(×{band['lo']:.2f}–{band['hi']:.2f}; separate from the ±, which is MC ⊕ φ)")
         for t in band["terms"]:
             how = (f"×{t['lo']:.2f}–{t['hi']:.2f}" if t["kind"] == "sym" or t["lo"] < 1
                    else f"+{_pct(t['hi'] - 1)} one-sided")
@@ -2714,7 +2772,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                   "the flood-normalisation crossover — direct primary transmission, "
                   "not the wall-bred secondary field)"
                   + ("" if thinwall else
-                     "  ⚠ non-aluminium wall — folded on the Al kernel, indicative only")]
+                     "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")]
         elif a_skin is not None:
             L += ["- Regime: geometry-aware flood wall-lining (wall ≥ ~19 g/cm², above "
                   "the thin-wall crossover). Conservative/safe-erring through the "
@@ -2745,12 +2803,18 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- Event arrival: {spe.sky_label}",
               *([f"- Site horizon: {spe.horizon_label}"] if spe.horizon_label else []),
               f"- Fluence folded (10 MeV–20 GeV × sky): {spe.sim_fluence_cm2:.1e} /cm²",
-              f"- **BFO event dose-equivalent: {spe.event_msv:.0f} mSv{_spe_pm(spe)}**",
+              f"- **BFO event dose: {spe.event_msv:.0f} {spe.unit}{_spe_pm(spe)}** "
+              "(RBE 1.5 × absorbed, 3–6 cm shell)",
+              f"- Effective dose (event, NASA Q): "
+              + (f"{spe.effective_msv:.0f} mSv" if spe.effective_msv is not None
+                 else "n/a")
+              + (f" — ⚠ {_spe_organ_note(spe)}"
+                 if spe.effective_msv is not None and _spe_organ_note(spe) else ""),
               f"- Skin event dose-equivalent: {skin_txt}"
               + (_spe_pm(spe, "skin") if spe.skin_msv is not None else ""),
               f"- Absorbed dose (BFO): {spe.event_mgy:.2f} mGy",
-              f"- Mean quality factor (BFO, NASA/Cucinotta): {s['quality_factor']:.2f}",
-              f"- 30-day BFO limit: {s['limit_mSv']:.0f} mSv "
+              f"- RBE (BFO, NCRP-132 proton): {s['quality_factor']:.2f}",
+              f"- 30-day BFO limit: {s['limit_mSv']:.0f} {spe.unit} "
               f"({s['fraction_of_limit'] * 100:.1f}% used)",
               f"- **Verdict: {s['verdict']}**",
               f"- Spectrum-fit uncertainty (K2021, per-GLE dose-weighted, GLEs "
@@ -2765,6 +2829,8 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- MC error (kernel statistics only): "
               + _pm(spe.rel_err, sep="±", unknown="n/a"),
               "- Not in the ±: regolith floor albedo (kernel is a shell in vacuum), "
+              "phantom organ depth (15 cm sphere ~2 g/cm² shallower than ICRP "
+              "organs: effective dose high behind thin walls/EVA, BFO unaffected), "
               "sky-fraction choice",
               f"- Method: depth-resolved response-kernel fold (variance-reduced)"
               + (f"  ⚠ {spe.validity_note}" if spe.validity_note else "")]
