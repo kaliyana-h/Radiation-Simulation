@@ -295,7 +295,9 @@ def compare(cand: Path = DEST, depths=COMPARE_DEPTHS, phi: float = 400.0,
     if flood_dir is not None:
         from paper import qbar_breakdown as QB
         from paper.tail_vs_flood import perelem_kernel
-        p = Path(flood_dir) / "al19.json"
+        p = Path(flood_dir)
+        if p.suffix != ".json":          # accept the run dir or the al19.json itself
+            p = p / "al19.json"
         if not p.exists():
             print(f"\n(no {p}; skip the flood breakdown)")
         else:
@@ -325,7 +327,7 @@ def main(argv=None) -> int:
     pc.add_argument("--depths", type=float, nargs="+", default=list(COMPARE_DEPTHS))
     pc.add_argument("--phi", type=float, default=400.0)
     pc.add_argument("--flood-dir", type=Path, default=None,
-                    help="qbar_breakdown run dir holding al19.json, e.g. runs/qbar/v1")
+                    help="qbar_breakdown run dir holding al19.json (or the file itself)")
     a = ap.parse_args(argv)
     if a.cmd == "emit":
         emit(a.out, a.depth, a.base_seeds, a.tail_seeds, a.threads)

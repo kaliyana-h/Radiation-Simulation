@@ -14,7 +14,10 @@ if str(_REPO) not in sys.path:
 from lunarsim.kernel_gen import config  # noqa: E402
 from paper import kernel_anchor20 as A  # noqa: E402
 
-SHIPPED = json.loads(A.SHIPPED.read_text())
+# the harness inserted its anchor into the pre-promotion kernel (promoted 2026-12-08,
+# kept as _pre20.json); the shipped file now already carries the 20 point.
+PRE20 = A.SHIPPED.with_name("gcr_thinwall_kernel_perelem_pre20.json")
+SHIPPED = json.loads(PRE20.read_text())
 
 
 def _n_runs(comp, seeds):
@@ -112,7 +115,8 @@ class FoldClosure(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cand = Path(d) / "cand.json"
             cand.write_text(json.dumps(K))
-            ship = A.fold_table(None, (10.0, 19.0, 20.0, 50.0))
+            live = A.fold_table(None, (19.0,))
+            ship = A.fold_table(PRE20, (10.0, 19.0, 20.0, 50.0))
             new = A.fold_table(cand, (10.0, 19.0, 20.0, 50.0))
         for ad in (10.0, 50.0):          # bracketing anchors unchanged
             self.assertAlmostEqual(new[ad]["E"] / ship[ad]["E"], 1.0, places=9)
@@ -121,7 +125,13 @@ class FoldClosure(unittest.TestCase):
         self.assertTrue(0.0 < new[19.0]["t"] < 1.0)
         # the patch is scoped: the shipped fold is restored afterwards
         again = A.fold_table(None, (19.0,))
-        self.assertAlmostEqual(again[19.0]["E"], ship[19.0]["E"], places=9)
+        self.assertAlmostEqual(again[19.0]["E"], live[19.0]["E"], places=9)
+
+    def test_promoted_kernel_carries_the_anchor(self):
+        live = json.loads(A.SHIPPED.read_text())
+        self.assertIn(20.0, [p["wall_gcm2"] for p in live["points"]])
+        self.assertIn("anchor20_spot45", live["meta"])
+        self.assertAlmostEqual(A.fold_table(None, (19.0,))[19.0]["E"], 176.5, delta=0.1)
 
 
 if __name__ == "__main__":
