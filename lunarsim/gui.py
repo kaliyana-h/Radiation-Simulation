@@ -43,7 +43,8 @@ from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
 from .geometry import _enclosing_radius_cm
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
-                               systematic_band, band_text, spe_organ_depth_note)
+                               systematic_band, band_text, spe_phantom_note,
+                               spe_skin_definition_note)
 from .jobs import default_runner, JobStatus, ConvergedComposition
 from .trajviz import run_cascade, build_figure
 
@@ -2550,21 +2551,20 @@ def _spe_score_card(a):
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
         html.Div(f"skin {a.skin_msv:.0f} mSv · {a.skin_msv / 1500 * 100:.0f}% of the "
                  "1500 mSv 30-day skin limit"
+                 + (" · ⚠ body-averaged skin (point skin reads higher)"
+                    if _spe_skin_note(a)[1] else " · body-averaged skin")
                  if a.skin_msv is not None else "",
                  style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
         html.Div(f"effective dose {a.effective_msv:.0f} mSv (NASA Q) · counts toward "
                  "the career limit"
-                 + (" · ⚠ likely high (organ depth)" if _spe_organ_note(a) else "")
                  if a.effective_msv is not None else "",
                  style={"color": MUTED, "fontSize": "11px", "marginTop": "2px"}),
     ])
 
 
-def _spe_organ_note(a):
-    """Organ-depth caveat for the SPE effective dose (advisory, number unchanged)."""
-    return spe_organ_depth_note(getattr(a, "kernel_wall_gcm2", None),
-                                getattr(a, "event", ""),
-                                getattr(a, "kernel_material", "aluminium"))
+def _spe_skin_note(a):
+    """(text, loud) skin-definition note for the SPE skin headline (advisory)."""
+    return spe_skin_definition_note(getattr(a, "kernel_wall_gcm2", None))
 
 
 def _spe_metric_cards(a, job):
@@ -2592,12 +2592,15 @@ def _spe_analysis_body(a, job):
     return [
         _kv("◆ BFO EVENT DOSE", f"{a.event_msv:.0f} {a.unit}{_spe_pm(a)}"),
         _kv("Verdict (30-day BFO limit)", verdict),
-        _kv("Skin dose-equivalent (event)", skin_line + skin_err),
-        _kv("Absorbed dose, BFO (event)", f"{a.event_mgy:.1f} mGy"),
+        _kv("Skin dose-equivalent (event)", skin_line + skin_err
+            + (f"  {'⚠ ' if _spe_skin_note(a)[1] else ''}{_spe_skin_note(a)[0]}; "
+               f"{spe_phantom_note('skin')}" if a.skin_msv is not None else "")),
+        _kv("Absorbed dose, BFO (event)",
+            f"{a.event_mgy:.1f} mGy  ({spe_phantom_note('bfo')})"),
         _kv("RBE, BFO (NCRP-132 proton)", f"{a.quality_factor:.2f}"),
         _kv("Effective dose (event, NASA Q)",
             (f"{a.effective_msv:.0f} mSv"
-             + (f"  ⚠ {_spe_organ_note(a)}" if _spe_organ_note(a) else ""))
+             + f"  ({spe_phantom_note('E')})")
             if a.effective_msv is not None else "n/a"),
         _kv("Fraction of 30-day BFO limit", f"{s['fraction_of_limit'] * 100:.1f} %"),
         _kv("Event proton fluence (>30 MeV, free space)",
@@ -2637,15 +2640,19 @@ def _spe_analysis_body(a, job):
                  "depth and the GLEs are added linearly (treated as fully correlated: "
                  "same neutron-monitor method), not averaged down. When ≥10% of a "
                  "dose comes from protons below 30 MeV the ± is marked '≥' — that "
-                 "part has no quoted error. Organ depth: the 15 cm water-sphere phantom "
+                 "part has no quoted error. Phantom size: the 15 cm water-sphere phantom "
                  "puts its organ shells ~2 g/cm² shallower (wT-weighted) than the "
-                 "ICRP reference phantoms (Matthiä, Berger & Reitz 2013), so the "
-                 "effective dose of a soft event behind thin walls or the EVA suit "
-                 "reads high, by up to ~3× (Aug 1972 in the suit); it is flagged, not "
-                 "corrected. The BFO verdict is unaffected (NASA's BFO is the 5 cm "
-                 "point the 3–6 cm shell holds). Not in the ±: the missing regolith "
-                 "floor albedo, the phantom organ depth, and the sky-fraction choice "
-                 "above.",
+                 "ICRP reference phantoms (Matthiä, Berger & Reitz 2013). Rebuilding "
+                 "the kernel in a 20 cm phantom with organs at ICRP depths changes "
+                 "the effective dose by ×0.84–1.10, BFO by ×0.80–0.92 and skin by "
+                 "×0.87–0.98, so this is a measured ~10–20% spread, not a bias. "
+                 "The BFO tracks NASA's CAM model (Bier et al. 1998) and sits inside "
+                 "the JAXA–NASA–RSA spread (Shavers et al. 2024). Skin is the "
+                 "0–5 mm shell averaged over the whole body, close to JAXA's organ "
+                 "skin; NASA and RSA score point skin, which reads ~3× higher at "
+                 "5 g/cm² and ~2× at 20 g/cm² Al. Not in the ±: the missing "
+                 "regolith floor albedo, phantom size, the skin definition, and the "
+                 "sky-fraction choice above.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2808,10 +2815,11 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- Effective dose (event, NASA Q): "
               + (f"{spe.effective_msv:.0f} mSv" if spe.effective_msv is not None
                  else "n/a")
-              + (f" — ⚠ {_spe_organ_note(spe)}"
-                 if spe.effective_msv is not None and _spe_organ_note(spe) else ""),
+              + (f" — {spe_phantom_note('E')}" if spe.effective_msv is not None
+                 else ""),
               f"- Skin event dose-equivalent: {skin_txt}"
-              + (_spe_pm(spe, "skin") if spe.skin_msv is not None else ""),
+              + (_spe_pm(spe, "skin") + f" — {_spe_skin_note(spe)[0]}"
+                 if spe.skin_msv is not None else ""),
               f"- Absorbed dose (BFO): {spe.event_mgy:.2f} mGy",
               f"- RBE (BFO, NCRP-132 proton): {s['quality_factor']:.2f}",
               f"- 30-day BFO limit: {s['limit_mSv']:.0f} {spe.unit} "
@@ -2829,8 +2837,9 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"- MC error (kernel statistics only): "
               + _pm(spe.rel_err, sep="±", unknown="n/a"),
               "- Not in the ±: regolith floor albedo (kernel is a shell in vacuum), "
-              "phantom organ depth (15 cm sphere ~2 g/cm² shallower than ICRP "
-              "organs: effective dose high behind thin walls/EVA, BFO unaffected), "
+              "phantom size (20 cm ICRP-depth-organ phantom: E ×0.84–1.10, "
+              "BFO ×0.80–0.92, skin ×0.87–0.98, measured), skin definition "
+              "(body-averaged; NASA/RSA point skin ~2–3× higher on thin walls), "
               "sky-fraction choice",
               f"- Method: depth-resolved response-kernel fold (variance-reduced)"
               + (f"  ⚠ {spe.validity_note}" if spe.validity_note else "")]

@@ -1,6 +1,10 @@
-"""Phantom organ-depth caveat (2026-12-08, Matthiae, Berger & Reitz 2013 reweight):
-advisory only -- it must not move the band or any dose, the GCR term is kernel-only,
-and the SPE factor is clamped and rises toward 1 with shielding on thin walls."""
+"""Phantom organ-depth / size caveat, revised 2026-12-08 after the PC r20 run.
+
+The mean-shielding reweight claimed the SPE effective dose reads up to ~3x high; the
+transported 20 cm phantom refuted it (E r20/r15 0.84-1.10). Now: a measured
+phantom-size spread (advisory, never applied), a GCR reweight term capped at
++-10%, and a skin-definition note (body-averaged vs NASA/RSA point skin, Shavers
+2024). None of it may move the band or any dose."""
 import unittest
 
 from lunarsim import headline_context as hc
@@ -14,6 +18,7 @@ class GcrTerm(unittest.TestCase):
         self.assertNotIn("organ_depth", f)
         self.assertFalse(k["organ_depth"]["in_band"])
         self.assertEqual(k["organ_depth"]["kind"], "bias")
+        self.assertIn("±10%", k["organ_depth"]["label"])
 
     def test_band_edges_unchanged(self):
         for ad in (0.0, 2.0, 10.0, 18.0, 30.0):
@@ -31,63 +36,85 @@ class GcrTerm(unittest.TestCase):
             self.assertLessEqual(od["lo"], 1.0)
             self.assertGreaterEqual(od["hi"], 1.0)
 
-    def test_gcr_factor_values(self):
+    def test_gcr_factor_capped(self):
         self.assertAlmostEqual(hc.organ_depth_factor_gcr(0.0), 1.091)
         self.assertAlmostEqual(hc.organ_depth_factor_gcr(-1.0), 1.091)
         self.assertAlmostEqual(hc.organ_depth_factor_gcr(500.0), 0.960)
-        for ad in (0, 1, 3, 8, 19, 50):
-            self.assertLess(abs(hc.organ_depth_factor_gcr(ad) - 1), 0.10)
+        for ad in (0, 1, 3, 8, 19, 50, 1e4):
+            self.assertLessEqual(abs(hc.organ_depth_factor_gcr(ad) - 1),
+                                 hc.GCR_ORGAN_DEPTH_CAP + 1e-12)
 
 
-class SpeFactor(unittest.TestCase):
-    def test_clamped(self):
+class SpePhantomNote(unittest.TestCase):
+    def test_measured_ranges(self):
+        r = hc.SPE_PHANTOM_RANGE
+        self.assertEqual(r["E"], (0.84, 1.10))
+        self.assertEqual(r["bfo"], (0.80, 0.92))
+        self.assertEqual(r["skin"], (0.87, 0.98))
+        for lo, hi in r.values():
+            self.assertLess(lo, hi)
+            self.assertGreater(lo, 0.75)        # nothing like the refuted ~0.33
+
+    def test_note_text(self):
+        n = hc.spe_phantom_note("E")
+        self.assertIn("0.84", n)
+        self.assertIn("1.10", n)
+        self.assertNotIn("likely high", n)
+        self.assertIsNone(hc.spe_phantom_note("nope"))
+
+    def test_old_note_retired(self):
+        self.assertFalse(hasattr(hc, "spe_organ_depth_note"))
+
+    def test_refuted_pred_still_available_for_compare(self):
+        # paper/spe_depth_kernel.py compare prints it as the 'pred' column
         self.assertAlmostEqual(hc.spe_organ_depth_factor(0.01, "aug1972"), 0.36)
-        self.assertAlmostEqual(hc.spe_organ_depth_factor(1e4, "aug1972"), 0.85)
-        self.assertAlmostEqual(hc.spe_organ_depth_factor(0.1, "aug1972", "evasuit"),
-                               0.33)
-
-    def test_rises_through_thin_walls(self):
-        for mat, top in (("aluminium", 20), ("polyethylene", 10), ("evasuit", 2)):
-            for ev in ("feb1956", "oct1989", "aug1972"):
-                pts = [p for p in hc.ORGAN_DEPTH_SPE[mat][ev] if p[0] <= top]
-                ys = [hc.spe_organ_depth_factor(x, ev, mat) for x, _ in pts]
-                self.assertEqual(ys, sorted(ys), (mat, ev))
-
-    def test_softest_event_worst(self):
-        for ad in (0.5, 2.0, 5.0):
-            self.assertLess(hc.spe_organ_depth_factor(ad, "aug1972"),
-                            hc.spe_organ_depth_factor(ad, "feb1956"))
-
-    def test_unknowns(self):
         self.assertIsNone(hc.spe_organ_depth_factor(None, "aug1972"))
         self.assertIsNone(hc.spe_organ_depth_factor(2.0, "nope"))
-        self.assertEqual(hc.spe_organ_depth_factor(2.0, "aug1972", "unobtainium"),
-                         hc.spe_organ_depth_factor(2.0, "aug1972", "aluminium"))
-
-    def test_note_threshold(self):
-        self.assertIsNotNone(hc.spe_organ_depth_note(0.5, "aug1972", "evasuit"))
-        self.assertIsNone(hc.spe_organ_depth_note(20.0, "feb1956"))
-        self.assertIsNone(hc.spe_organ_depth_note(None, "feb1956"))
 
 
-class SpeAssessmentCarriesEvent(unittest.TestCase):
-    def test_event_populated_and_dose_untouched(self):
+class SkinNote(unittest.TestCase):
+    def test_ratio_points_and_clamp(self):
+        self.assertAlmostEqual(hc.skin_point_ratio(5.0), 0.37)
+        self.assertAlmostEqual(hc.skin_point_ratio(20.0), 0.50)
+        self.assertAlmostEqual(hc.skin_point_ratio(0.3), 0.37)
+        self.assertAlmostEqual(hc.skin_point_ratio(200.0), 0.50)
+
+    def test_loud_on_thin_walls(self):
+        t, loud = hc.spe_skin_definition_note(2.7)
+        self.assertTrue(loud)
+        self.assertIn("×2.7", t)
+        self.assertIn("Shavers", t)
+        t, loud = hc.spe_skin_definition_note(54.0)
+        self.assertFalse(loud)
+        self.assertIn("×2.0", t)
+        t, loud = hc.spe_skin_definition_note(None)
+        self.assertTrue(loud)
+        self.assertIn("body-averaged", t)
+
+
+class GuiWiring(unittest.TestCase):
+    def test_dose_untouched_and_notes_present(self):
         from lunarsim import dosimetry as d
         from lunarsim.bridge import RunResult
         from lunarsim.spec import HabitatSpec, WallLayer
-        from lunarsim.gui import _spe_scenario, _spe_organ_note
+        from lunarsim import gui
         spec = HabitatSpec(name="t", shape="dome", inner_radius_cm=400.0,
                            walls=[WallLayer("aluminium", 1.0)])
         try:
             res = RunResult(spec=spec)
         except TypeError:
             res = type("R", (), {"spec": spec})()
-        sc = _spe_scenario("aug1972")
+        sc = gui._spe_scenario("aug1972")
         a = d.assess_spe(res, sc)
         self.assertEqual(a.event, "aug1972")
         fold = d.fold_spe(sc, spec)
         self.assertAlmostEqual(a.skin_dose_gy, fold["shells"]["skin"]["D"][0])
-        self.assertIsNotNone(_spe_organ_note(a))          # 2.7 g/cm2 Al, soft event
+        self.assertFalse(hasattr(gui, "_spe_organ_note"))
+        text, loud = gui._spe_skin_note(a)                # 2.7 g/cm2 Al: loud
+        self.assertTrue(loud)
+        card = str(gui._spe_score_card(a))
+        self.assertNotIn("likely high", card)
+        self.assertIn("body-averaged skin", card)
 
 
 if __name__ == "__main__":

@@ -1317,7 +1317,8 @@ def compare_phantoms(cand: Path, base: Path, events=None, walls=None) -> dict:
     folded exactly as dosimetry.fold_spe does (K2021, log-log, fold-then-PCHIP).
     E = NASA-Q organ-weighted dose equivalent with each kernel's own organ weights.
     'pred' = the laptop reweight factor headline_context.spe_organ_depth_factor, i.e.
-    what the advisory caveat claims; the run tests it. skin and BFO (mid D) keep the
+    what the (now retired) advisory caveat claimed; the 2026-12-08 r20 run refuted
+    it (E ratio 0.84-1.10 vs pred 0.33-0.36). skin and BFO (mid D) keep the
     same depth in both phantoms, so their ratios should sit near 1 (curvature and
     in-scatter only). Report only; nothing here is a gate or a fit."""
     from lunarsim import dosimetry, headline_context as hc

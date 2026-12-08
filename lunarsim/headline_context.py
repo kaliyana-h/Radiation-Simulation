@@ -87,22 +87,25 @@ CAL_PHYS = 0.999
 # own-L ICRP scoring, so like NASA Q this is a convention, reported not in band.
 # Linear in depth between the two measured points, held flat outside them.
 DELTA_RAY_BIAS = ((19.0, 0.018), (54.0, 0.0034))
-# Phantom organ depth (2026-12-08, from Matthiae, Berger & Reitz 2013 Table 1, ICRP
-# reference phantoms in a spherically symmetric field): the kernel's 15 cm water
-# sphere puts its five organ shells at mean isotropic shielding 8.1-14.8 g/cm2,
-# wT-weighted ~2.3 g/cm2 SHALLOWER than the ICRP-103 organ set (15.3). Re-assigning
-# each organ to the shell whose mean shielding matches its Table 1 value gives the
-# ratio implied/shipped effective dose below. A REWEIGHT of the shipped shells, not
-# a transport result (the deepest ICRP organs sit beyond the 15 cm sphere, so it is
-# a LOWER bound on the shift). Advisory only: reported, never in the band, never
-# applied to the headline. Kernel engine only -- the flood headline is the habitat
-# lining H, not an organ effective dose. The BFO verdict is NOT affected: NASA's BFO
-# is a 5 cm point by convention and the 3-6 cm shell holds it.
+# Phantom organ depth / size (revised 2026-12-08 after the PC r20 run, 93fd971/3dec684).
+# The kernel's 15 cm water sphere puts its organ shells at mean isotropic shielding
+# 8.1-14.8 g/cm2, wT-weighted ~2.3 g/cm2 shallower than the ICRP-103 organ set (15.3;
+# Matthiae, Berger & Reitz 2013, Table 1). A mean-shielding REWEIGHT of the shipped
+# shells predicted the SPE effective dose reads up to ~3x high; the TRANSPORTED 20 cm
+# phantom (organs placed by Table 1) REFUTES that: E r20/r15 0.84-1.10, skin D
+# 0.87-0.98, BFO D 0.80-0.92 (a mean underweights an organ's thin directions on a
+# steep SPE depth-dose). External checks agree: our BFO tracks NASA's CAM
+# (Bier 1998, ~+-10% at 2-5 g/cm2) and sits inside the JAXA-NASA-RSA spread
+# (Shavers 2024, 0.85-0.97x NASA/RSA). So phantom size is a MEASURED ~+-10-20%
+# spread, reported, never in the band, never applied. The BFO verdict keeps its
+# depth-defined 3-6 cm shell (NASA's 5 cm point).
+# GCR: the reweight (a flat depth-dose, where a mean is adequate) stays as the kernel
+# term, capped at +-10% (GCR_ORGAN_DEPTH_CAP); the flood headline is lining H, not
+# an organ effective dose, so it carries no term.
 ORGAN_DEPTH_GCR = ((0.0, 1.091), (1.4, 1.057), (2.7, 1.033), (8.1, 1.008),
                    (18.9, 0.967), (50.0, 0.960))
-# Same reweight for the SPE NASA-Q effective dose, per kernel material and event
-# (laptop, shipped SPE depth kernels). Soft events behind thin walls / the EVA suit
-# read high by up to ~3x (Aug-1972 suit 0.3 g/cm2: 0.33).
+# REFUTED mean-shielding reweight for the SPE NASA-Q effective dose (kept ONLY as the
+# 'pred' column of paper/spe_depth_kernel.py compare; never shown as a caveat).
 ORGAN_DEPTH_SPE = {
     "aluminium": {
         "feb1956": ((0.5, .70), (1, .77), (2, .82), (5, .91), (10, .96), (20, .99),
@@ -123,7 +126,17 @@ ORGAN_DEPTH_SPE = {
         "aug1972": ((0.3, .33), (0.5, .38), (1, .48), (2, .59)),
     },
 }
-SPE_ORGAN_DEPTH_NOTE_BELOW = 0.9   # flag the SPE effective dose when the factor < this
+GCR_ORGAN_DEPTH_CAP = 0.10
+# Measured phantom-size spread for SPE quantities: r20/r15 ratio ranges over the
+# three events, Al walls 0-200 g/cm2 (PC 2026-12-08; Aug 150-200 unconverged).
+SPE_PHANTOM_RANGE = {"E": (0.84, 1.10), "skin": (0.87, 0.98), "bfo": (0.80, 0.92)}
+# Skin-definition gap (Shavers et al. 2024, Oct-1989 SPE = Table 6 - Table 5): our
+# skin is the 0-0.5 cm shell averaged over the whole sphere, which in a 2pi field
+# self-shields its ground-facing half -- like JAXA's organ-mean skin (ours/JAXA
+# 1.0 at 5, 1.4 at 20 g/cm2). NASA/RSA score point skin and read higher:
+# ours/NASA-RSA 0.35-0.39 at 5 and 0.49-0.51 at 20 g/cm2 Al. A definition, not a bug.
+SKIN_POINT_RATIO = ((5.0, 0.37), (20.0, 0.50))
+SKIN_NOTE_LOUD_BELOW = 20.0   # g/cm2: below this the point-skin gap is ~2-3x
 
 
 def _interp_clamped(pts, x: float) -> float:
@@ -137,8 +150,10 @@ def _interp_clamped(pts, x: float) -> float:
 
 
 def organ_depth_factor_gcr(ad_gcm2: float) -> float:
-    """Implied / shipped kernel effective dose for ICRP-depth organs (advisory)."""
-    return _interp_clamped(ORGAN_DEPTH_GCR, max(ad_gcm2, 0.0))
+    """Implied / shipped kernel effective dose for ICRP-depth organs (advisory,
+    capped at +-GCR_ORGAN_DEPTH_CAP)."""
+    f = _interp_clamped(ORGAN_DEPTH_GCR, max(ad_gcm2, 0.0))
+    return min(max(f, 1 - GCR_ORGAN_DEPTH_CAP), 1 + GCR_ORGAN_DEPTH_CAP)
 
 
 def spe_organ_depth_factor(ad_gcm2, event, material="aluminium"):
@@ -154,14 +169,32 @@ def spe_organ_depth_factor(ad_gcm2, event, material="aluminium"):
     return _interp_clamped(pts, float(ad_gcm2))
 
 
-def spe_organ_depth_note(ad_gcm2, event, material="aluminium"):
-    """Short caveat for the SPE effective-dose line, or None when the factor is
-    near 1. Advisory: the shown number is unchanged."""
-    f = spe_organ_depth_factor(ad_gcm2, event, material)
-    if f is None or f >= SPE_ORGAN_DEPTH_NOTE_BELOW:
+def spe_phantom_note(quantity: str = "E"):
+    """Measured phantom-size spread for an SPE quantity ('E', 'skin', 'bfo'), as a
+    short note, or None for an unknown quantity. Advisory: numbers unchanged."""
+    r = SPE_PHANTOM_RANGE.get(quantity)
+    if r is None:
         return None
-    return (f"likely high: the 15 cm phantom's organs sit ~2 g/cm² shallower than "
-            f"ICRP's, ICRP-depth organs give ~×{f:.2f} (not applied; BFO unaffected)")
+    return (f"phantom size: a 20 cm phantom with ICRP-depth organs gives "
+            f"×{r[0]:.2f}–{r[1]:.2f} (measured, not in ±)")
+
+
+def skin_point_ratio(ad_gcm2) -> float:
+    """Our body-averaged skin / NASA-RSA point skin (Shavers 2024), held flat
+    outside the 5-20 g/cm2 Al points."""
+    return _interp_clamped(SKIN_POINT_RATIO, max(float(ad_gcm2 or 0.0), 0.0))
+
+
+def spe_skin_definition_note(ad_gcm2):
+    """Skin-definition note for any SPE skin headline. Returns (text, loud): loud
+    below SKIN_NOTE_LOUD_BELOW g/cm2 or when the depth is unknown."""
+    base = ("body-averaged 0–5 mm skin shell (≈ JAXA organ-mean skin); "
+            "NASA/RSA point skin reads higher")
+    if ad_gcm2 is None:
+        return base + " (Shavers et al. 2024)", True
+    k = 1.0 / skin_point_ratio(ad_gcm2)
+    loud = float(ad_gcm2) < SKIN_NOTE_LOUD_BELOW
+    return f"{base}, ~×{k:.1f} at this wall (Shavers et al. 2024)", loud
 
 
 def _ceiling_bias(ad_gcm2: float) -> float:
@@ -242,7 +275,7 @@ def systematic_band(ad_gcm2: float, engine: str,
         f = organ_depth_factor_gcr(ad_gcm2)
         terms.append({"key": "organ_depth",
                       "label": "phantom organ depth (15 cm sphere vs ICRP organs, "
-                               "reweight, lower bound)",
+                               "reweight, capped ±10%)",
                       "lo": min(f, 1.0), "hi": max(f, 1.0),
                       "kind": "bias", "in_band": False})
 
