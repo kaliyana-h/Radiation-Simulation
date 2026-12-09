@@ -102,9 +102,11 @@ class TestSpeEvent(unittest.TestCase):
             self.assertEqual(beam.quality_factor, dosimetry.SPE_BFO_RBE)   # RBE fixed
 
     def test_material_indicative_flag(self):
-        # 100 cm poly = 94 g/cm2, beyond the poly SPE kernel grid (75): Al fold, amber
+        # mixed column, poly 47 + Al 27 g/cm2 (64% / 36%): neither reaches 80%, so no
+        # material kernel fits -> Al fold, amber. (Pure poly to 200 g/cm2 has its own.)
         poly = HabitatSpec(name="p", shape="dome", inner_radius_cm=300.0,
-                           walls=[WallLayer("polyethylene", 100.0)])
+                           walls=[WallLayer("polyethylene", 50.0),
+                                  WallLayer("aluminium", 10.0)])
         reg = HabitatSpec(name="r", shape="dome", inner_radius_cm=300.0,
                           walls=[WallLayer("aluminium", 1.0),
                                  WallLayer("regolith", 50.0)])

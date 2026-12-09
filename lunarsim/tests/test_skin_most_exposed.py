@@ -51,7 +51,7 @@ class Factor(unittest.TestCase):
         self.assertAlmostEqual(s["factor"], 5.25)          # bin fold (was node 8.17)
 
     def test_not_measured(self):
-        self.assertIsNone(d.skin_max_factor(5.0, "oct1989", "polyethylene"))
+        self.assertIsNone(d.skin_max_factor(5.0, "oct1989", "regolith"))
         self.assertIsNone(d.skin_max_factor(5.0, "oct1989", spectrum="king"))
         self.assertIsNone(d.skin_max_factor(5.0, "nope"))
         self.assertIsNone(d.skin_max_factor(None, "oct1989"))
@@ -136,12 +136,29 @@ class Assessment(unittest.TestCase):
         a.skin_max_node_fold = True                                # mechanism intact
         self.assertIn("node fold", hc.spe_skin_note(a)[0])
 
-    def test_poly_falls_back_to_body_average(self):
+    def test_poly_uses_its_own_factor(self):
+        # poly bin probe 15de2bc: 10 cm poly = 9.4 g/cm2, between the 5 and 10 rows
         a = _assess("oct1989", [WallLayer("polyethylene", 10.0)])
+        self.assertEqual(a.kernel_material, "polyethylene")
+        w = a.kernel_wall_gcm2
+        f = d.skin_max_factor(w, "oct1989", "polyethylene")["factor"]
+        self.assertAlmostEqual(f, 2.01 + (1.99 - 2.01) * (w - 5.0) / 5.0)
+        self.assertAlmostEqual(a.skin_max_factor, f)
+        self.assertAlmostEqual(a.skin_max_mgy_eq, f * a.skin_mgy_eq)
+        self.assertIn("most-exposed area", str(gui._spe_score_card(a)))
+        # bare row shared with Al (no wall, same transport); poly below Al at depth
+        for ev in ("feb1956", "oct1989", "aug1972"):
+            self.assertEqual(d.SKIN_MAX_FACTOR["polyethylene"][ev][0],
+                             d.SKIN_MAX_FACTOR["aluminium"][ev][0])
+            self.assertLess(d.skin_max_factor(20.0, ev, "polyethylene")["factor"],
+                            d.skin_max_factor(20.0, ev)["factor"])
+
+    def test_unmeasured_material_falls_back_to_body_average(self):
+        a = _assess("oct1989", [WallLayer("polyethylene", 10.0)])
+        a.skin_max_factor = None                           # as for a material with no row
         self.assertIsNone(a.skin_max_mgy_eq)
         self.assertAlmostEqual(a.skin_limit_mgy_eq, a.skin_mgy_eq)
         card = str(gui._spe_score_card(a))
-        self.assertIn("body average", card)
         self.assertIn("skin, body average", card)
         self.assertIn("not measured", card)
 

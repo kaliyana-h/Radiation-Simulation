@@ -201,7 +201,7 @@ def spe_skin_note(a):
     """(text, loud) note on the basis of an SPE skin headline (advisory).
 
     With a measured most-exposed factor: names the factor and why it may be a lower
-    bound (loud) or held above 20 g/cm2 (reads high). Without one (poly, King,
+    bound (loud) or held above 20 g/cm2 (reads high). Without one (King,
     unknown event): says the shown skin is the body average and, where the event
     is known, quotes the aluminium factor at this depth for scale (loud)."""
     from .dosimetry import skin_max_factor

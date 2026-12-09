@@ -1733,7 +1733,9 @@ def _load_spe_kernel() -> dict:
 # >= SPE_AL_EQUIVALENT_MIN_FRACTION of a kernel's family, and whose areal density is
 # inside that kernel's depth grid, folds on it (calibrated, not indicative). Anything
 # else -- file absent, mixed column, or a wall thicker than the material grid (poly
-# stops at 75 g/cm^2) -- folds on the Al kernel exactly as before.
+# 0-200 g/cm^2 since the 2026-12-09 extension, paper/run_spe_poly_extend.sh; the
+# 0-75 kernel is kept as spe_proton_kernel_depth_poly_pre_ext.json) -- folds on the
+# Al kernel exactly as before.
 _SPE_DEPTH_KERNEL_MATERIAL = {
     "polyethylene": Path(__file__).with_name("data") / "spe_proton_kernel_depth_poly.json",
     "evasuit":      Path(__file__).with_name("data") / "spe_proton_kernel_depth_eva.json",
@@ -2220,6 +2222,10 @@ SPE_BFO_RBE = 1.5
 # 0.25/0.5/1.0: probe PC run 7240229 (10-40 MeV, 36 bins). Al 0/2/5/10/20: Al bin
 # probe PC run ecfe901 (paper/run_spe_basal_probe_al.sh; bin/node 1.06 @0, 0.97 @2,
 # 0.78-0.93 @5-20). Al 0 is bin too (bin/node 1.06+-0.15, i.e. no bias, wider error).
+# Polyethylene 0.5/1/2/5/10/20: poly bin probe PC run 15de2bc (paper/
+# run_spe_basal_probe_poly.sh; bin/node 0.70-0.86 @0.5-5, ~0.9-1.0 @10-20, body
+# average bin/shipped 0.99-1.02, flat cap profiles). Its 0 g/cm2 row is the Al bare
+# row: no wall, so the same transport (as the poly kernels' bare node).
 SKIN_MAX_FACTOR = {
     "aluminium": {
         "feb1956": ((0.0, 3.56, 0.50), (0.25, 4.27, 0.38), (0.5, 3.21, 0.27),
@@ -2231,6 +2237,17 @@ SKIN_MAX_FACTOR = {
         "aug1972": ((0.0, 4.49, 0.63), (0.25, 6.25, 0.53), (0.5, 4.45, 0.38),
                     (1.0, 3.58, 0.23), (2.0, 3.12, 0.26), (5.0, 2.42, 0.20),
                     (10.0, 2.26, 0.16), (20.0, 2.19, 0.12)),
+    },
+    "polyethylene": {
+        "feb1956": ((0.0, 3.56, 0.50), (0.5, 2.80, 0.23), (1.0, 2.25, 0.19),
+                    (2.0, 1.98, 0.18), (5.0, 1.76, 0.08), (10.0, 1.64, 0.13),
+                    (20.0, 1.35, 0.10)),
+        "oct1989": ((0.0, 3.03, 0.42), (0.5, 2.70, 0.22), (1.0, 2.34, 0.20),
+                    (2.0, 2.18, 0.20), (5.0, 2.01, 0.09), (10.0, 1.99, 0.16),
+                    (20.0, 1.54, 0.13)),
+        "aug1972": ((0.0, 4.49, 0.63), (0.5, 3.77, 0.30), (1.0, 2.95, 0.24),
+                    (2.0, 2.58, 0.23), (5.0, 2.28, 0.12), (10.0, 2.23, 0.19),
+                    (20.0, 1.65, 0.14)),
     },
     "evasuit": {
         "feb1956": ((0.25, 3.75, 0.33),),
@@ -2347,7 +2364,7 @@ class SPEAssessment:
     skin_rbe_spectrum_uncert: Optional[float] = None
     skin_rbe_below_fit_fraction: Optional[float] = None
     # most-exposed skin = body-averaged skin x skin_max_factor (SKIN_MAX_FACTOR);
-    # None where not measured (polyethylene, King, unknown event)
+    # None where not measured (other materials, King, unknown event)
     skin_max_factor: Optional[float] = None
     skin_max_factor_rel_err: Optional[float] = None
     skin_max_held: Optional[str] = None       # see skin_max_factor()
