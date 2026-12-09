@@ -1,0 +1,74 @@
+Basal-layer probe (paper/spe_skin_basal_probe.py): node fold (production) vs
+bin fold (10-40 MeV bin-averaged response). Ratios to the body-averaged 0-5 mm
+skin; cap = 0-30 deg zenith; basal = 50-100 um in the cap; +- = seed jackknife.
+E_thr = CSDA energy reaching 50 / 100 um of skin behind the wall.
+Wilson 2006 T4 Aug-72 CAM skin, lunar = free space / 2 (report-only).
+
+== feb1956
+  evas 0.25 g/cm2   E_thr 14.6/14.8 MeV   shipped basal n/a
+    avg skin bin/node 1.016   cap node 2.52±0.22  bin 2.23±0.18
+    basal node 4.69±0.44  bin 3.75±0.33   bin/node 0.799±0.069
+    cap profile (bin):  epi0 3.98  epi1 4.01  epi2 3.92  bas0 3.77  bas1 3.74  der0 3.68  der1 3.41  der2 2.08
+    cap profile (node): epi0 4.89  epi1 4.97  epi2 4.89  bas0 4.61  bas1 4.77  der0 4.43  der1 2.94  der2 2.39
+  alum 0.25 g/cm2   E_thr 12.9/13.1 MeV   shipped basal n/a
+    avg skin bin/node 1.011   cap node 2.61±0.23  bin 2.28±0.18
+    basal node 5.44±0.56  bin 4.27±0.38   bin/node 0.785±0.076
+    cap profile (bin):  epi0 4.43  epi1 4.36  epi2 4.37  bas0 4.31  bas1 4.23  der0 4.03  der1 3.74  der2 2.09
+    cap profile (node): epi0 5.94  epi1 5.99  epi2 5.77  bas0 5.50  bas1 5.38  der0 5.41  der1 5.06  der2 2.31
+  alum 0.5 g/cm2   E_thr 18.9/19.0 MeV   shipped basal n/a
+    avg skin bin/node 1.028   cap node 2.48±0.22  bin 2.24±0.17
+    basal node 4.21±0.33  bin 3.21±0.27   bin/node 0.763±0.057
+    cap profile (bin):  epi0 3.26  epi1 3.28  epi2 3.28  bas0 3.24  bas1 3.19  der0 3.15  der1 3.01  der2 2.14
+    cap profile (node): epi0 4.25  epi1 4.20  epi2 4.24  bas0 4.20  bas1 4.22  der0 4.16  der1 3.73  der2 2.32
+  alum 1 g/cm2   E_thr 27.7/27.8 MeV   shipped basal n/a
+    avg skin bin/node 1.051   cap node 2.39±0.21  bin 2.27±0.18
+    basal node 3.23±0.25  bin 2.69±0.18   bin/node 0.832±0.037
+    cap profile (bin):  epi0 2.67  epi1 2.74  epi2 2.68  bas0 2.71  bas1 2.67  der0 2.67  der1 2.65  der2 2.22
+    cap profile (node): epi0 3.11  epi1 3.15  epi2 3.18  bas0 3.22  bas1 3.24  der0 3.16  der1 3.16  der2 2.30
+
+== oct1989
+  evas 0.25 g/cm2   E_thr 14.6/14.8 MeV   shipped basal n/a
+    avg skin bin/node 1.016   cap node 2.44±0.22  bin 2.21±0.18
+    basal node 3.82±0.35  bin 3.26±0.30   bin/node 0.854±0.075
+    cap profile (bin):  epi0 3.41  epi1 3.44  epi2 3.37  bas0 3.26  bas1 3.26  der0 3.21  der1 3.03  der2 2.10
+    cap profile (node): epi0 3.92  epi1 3.97  epi2 3.94  bas0 3.76  bas1 3.88  der0 3.67  der1 2.75  der2 2.36
+  alum 0.25 g/cm2   E_thr 12.9/13.1 MeV   shipped basal n/a
+    avg skin bin/node 1.015   cap node 2.52±0.22  bin 2.24±0.18
+    basal node 4.28±0.42  bin 3.54±0.31   bin/node 0.828±0.074
+    cap profile (bin):  epi0 3.64  epi1 3.60  epi2 3.62  bas0 3.57  bas1 3.51  der0 3.40  der1 3.25  der2 2.12
+    cap profile (node): epi0 4.66  epi1 4.67  epi2 4.47  bas0 4.32  bas1 4.24  der0 4.26  der1 4.10  der2 2.32
+  alum 0.5 g/cm2   E_thr 18.9/19.0 MeV   shipped basal n/a
+    avg skin bin/node 1.026   cap node 2.47±0.21  bin 2.25±0.18
+    basal node 3.69±0.29  bin 2.96±0.25   bin/node 0.801±0.056
+    cap profile (bin):  epi0 2.98  epi1 3.00  epi2 3.01  bas0 2.98  bas1 2.93  der0 2.91  der1 2.82  der2 2.18
+    cap profile (node): epi0 3.71  epi1 3.68  epi2 3.73  bas0 3.68  bas1 3.70  der0 3.67  der1 3.36  der2 2.35
+  alum 1 g/cm2   E_thr 27.7/27.8 MeV   shipped basal n/a
+    avg skin bin/node 1.049   cap node 2.47±0.22  bin 2.36±0.18
+    basal node 3.22±0.25  bin 2.72±0.18   bin/node 0.844±0.034
+    cap profile (bin):  epi0 2.69  epi1 2.75  epi2 2.70  bas0 2.73  bas1 2.70  der0 2.70  der1 2.69  der2 2.32
+    cap profile (node): epi0 3.10  epi1 3.13  epi2 3.16  bas0 3.21  bas1 3.23  der0 3.15  der1 3.15  der2 2.39
+
+== aug1972
+  evas 0.25 g/cm2   E_thr 14.6/14.8 MeV   shipped basal n/a
+    avg skin bin/node 1.016   cap node 2.91±0.25  bin 2.49±0.19
+    basal node 7.32±0.71  bin 5.25±0.45   bin/node 0.718±0.063
+    cap profile (bin):  epi0 5.69  epi1 5.73  epi2 5.58  bas0 5.29  bas1 5.22  der0 5.11  der1 4.59  der2 2.22
+    cap profile (node): epi0 7.80  epi1 7.95  epi2 7.74  bas0 7.18  bas1 7.47  der0 6.74  der1 3.64  der2 2.66
+    Gy-Eq @sky 0.5: most-exposed node 91.7 / bin 66.9 / cap-bin 31.7   Wilson lunar 46.75
+  alum 0.25 g/cm2   E_thr 12.9/13.1 MeV   shipped basal n/a
+    avg skin bin/node 0.999   cap node 3.02±0.27  bin 2.54±0.19
+    basal node 8.55±0.95  bin 6.25±0.53   bin/node 0.731±0.077
+    cap profile (bin):  epi0 6.59  epi1 6.43  epi2 6.42  bas0 6.31  bas1 6.18  der0 5.76  der1 5.14  der2 2.19
+    cap profile (node): epi0 9.40  epi1 9.54  epi2 9.25  bas0 8.65  bas1 8.44  der0 8.49  der1 7.68  der2 2.44
+  alum 0.5 g/cm2   E_thr 18.9/19.0 MeV   shipped basal n/a
+    avg skin bin/node 1.039   cap node 2.94±0.26  bin 2.54±0.19
+    basal node 6.45±0.53  bin 4.45±0.38   bin/node 0.690±0.059
+    cap profile (bin):  epi0 4.58  epi1 4.61  epi2 4.58  bas0 4.49  bas1 4.41  der0 4.32  der1 4.02  der2 2.36
+    cap profile (node): epi0 6.55  epi1 6.47  epi2 6.49  bas0 6.44  bas1 6.47  der0 6.30  der1 5.42  der2 2.61
+  alum 1 g/cm2   E_thr 27.7/27.8 MeV   shipped basal n/a
+    avg skin bin/node 1.088   cap node 2.93±0.26  bin 2.66±0.19
+    basal node 4.71±0.39  bin 3.58±0.23   bin/node 0.761±0.047
+    cap profile (bin):  epi0 3.59  epi1 3.69  epi2 3.56  bas0 3.59  bas1 3.57  der0 3.56  der1 3.47  der2 2.57
+    cap profile (node): epi0 4.51  epi1 4.56  epi2 4.60  bas0 4.67  bas1 4.74  der0 4.58  der1 4.53  der2 2.74
+    Gy-Eq @sky 0.5: most-exposed node 16.7 / bin 13.8 / cap-bin 10.3   Wilson lunar 17.8
+
