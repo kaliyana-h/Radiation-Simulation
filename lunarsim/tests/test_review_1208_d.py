@@ -63,7 +63,9 @@ class SkinUnit(unittest.TestCase):
     def test_mgy_eq_and_fraction(self):
         a = self.a
         self.assertAlmostEqual(a.skin_mgy_eq, 1.5 * a.skin_dose_gy * 1e3)
-        self.assertAlmostEqual(a.skin_fraction_of_limit(), a.skin_mgy_eq / 1500.0)
+        self.assertAlmostEqual(a.skin_avg_fraction_of_limit(), a.skin_mgy_eq / 1500.0)
+        # the limit is judged on the most-exposed skin (Al dome: factor measured)
+        self.assertAlmostEqual(a.skin_fraction_of_limit(), a.skin_max_mgy_eq / 1500.0)
         self.assertEqual(d.DOSE_LIMITS_MSV["nasa_30day_skin"], 1500.0)
         self.assertEqual(a.skin_rbe_rel_err, a.skin_rel_err)
 

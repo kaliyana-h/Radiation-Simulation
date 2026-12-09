@@ -44,7 +44,7 @@ from .geometry import _enclosing_radius_cm
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
                                systematic_band, band_text, spe_phantom_note,
-                               spe_skin_definition_note)
+                               spe_skin_note, SKIN_MAX_LABEL, SKIN_MAX_TOOLTIP)
 from .jobs import default_runner, JobStatus, ConvergedComposition
 from .trajviz import run_cascade, build_figure
 
@@ -813,7 +813,8 @@ def _spe_pm(a, shell=None, brief=False):
     shell, "skin" the skin shell. Legacy King has no spectrum error, so it shows
     the MC error alone. brief=True (score cards) gives the total only, keeping the
     "≥" floor mark when it applies."""
-    p = {"skin": "skin_", "skin_rbe": "skin_rbe_"}.get(shell, "")
+    p = {"skin": "skin_", "skin_rbe": "skin_rbe_",
+         "skin_max": "skin_max_"}.get(shell, "")
     u = getattr(a, f"{p}spectrum_uncert", None)
     mc = getattr(a, f"{p}rel_err", None)
     if not u:
@@ -2571,13 +2572,7 @@ def _spe_score_card(a):
             html.Span(f"{a.unit} / event{rel}", style={"color": INK, "fontSize": "14px"})]),
         html.Div(verdict_line, style={
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
-        html.Div(f"skin {a.skin_mgy_eq:.0f} mGy-Eq · "
-                 f"{a.skin_fraction_of_limit() * 100:.0f}% of the "
-                 "1500 mGy-Eq 30-day skin limit"
-                 + (" · ⚠ body-averaged skin (point skin reads higher)"
-                    if _spe_skin_note(a)[1] else " · body-averaged skin")
-                 if a.skin_mgy_eq is not None else "",
-                 style={"color": MUTED, "fontSize": "11px", "marginTop": "4px"}),
+        *_spe_skin_card_lines(a),
         html.Div(f"effective dose {a.effective_msv:.0f} mSv (NASA Q) · counts toward "
                  "the career limit"
                  if a.effective_msv is not None else "",
@@ -2586,8 +2581,39 @@ def _spe_score_card(a):
 
 
 def _spe_skin_note(a):
-    """(text, loud) skin-definition note for the SPE skin headline (advisory)."""
-    return spe_skin_definition_note(getattr(a, "kernel_wall_gcm2", None))
+    """(text, loud) note on the basis of the SPE skin headline (advisory)."""
+    return spe_skin_note(a)
+
+
+def _skin_ge(a):
+    return "≥" if getattr(a, "skin_max_lower_bound", False) else ""
+
+
+def _spe_skin_card_lines(a):
+    """Score-card skin lines: most-exposed skin vs the 1500 mGy-Eq limit (with a
+    tooltip defining it), then the body average; body average alone where the
+    most-exposed factor was not measured."""
+    if a.skin_mgy_eq is None:
+        return []
+    lim = DOSE_LIMITS_MSV["nasa_30day_skin"]
+    frac = a.skin_fraction_of_limit()
+    warn = "⚠ " if frac is not None and frac > 1.0 else ""
+    st = {"color": MUTED, "fontSize": "11px", "marginTop": "4px"}
+    if a.skin_max_mgy_eq is None:
+        note, loud = _spe_skin_note(a)
+        return [html.Div(f"{warn}skin, body average {a.skin_mgy_eq:.0f} mGy-Eq · "
+                         f"{frac * 100:.0f}% of the {lim:.0f} mGy-Eq 30-day skin limit"
+                         + (" · ⚠ most-exposed area not measured" if loud else ""),
+                         title=note, style=st)]
+    ge = _skin_ge(a)
+    return [
+        html.Div(f"{warn}{SKIN_MAX_LABEL.lower()} {ge}{a.skin_max_mgy_eq:.0f} mGy-Eq · "
+                 f"{ge}{frac * 100:.0f}% of the {lim:.0f} mGy-Eq 30-day skin limit ⓘ",
+                 title=SKIN_MAX_TOOLTIP,
+                 style=dict(st, color=(ACCENT if warn else MUTED))),
+        html.Div(f"skin, body average {a.skin_mgy_eq:.0f} mGy-Eq",
+                 style=dict(st, marginTop="2px")),
+    ]
 
 
 def _spe_metric_cards(a, job):
@@ -2609,16 +2635,28 @@ def _spe_analysis_body(a, job):
     s = a.summary("nasa_30day")
     verdict = s["verdict"]
     skin_line = (f"{a.skin_mgy_eq:.0f} mGy-Eq · "
-                 f"{a.skin_fraction_of_limit() * 100:.1f}% of the 1500 mGy-Eq limit"
+                 f"{a.skin_avg_fraction_of_limit() * 100:.1f}% of the 1500 mGy-Eq limit"
                  if a.skin_mgy_eq is not None else "n/a")
+    note, loud = _spe_skin_note(a)
+    if a.skin_max_mgy_eq is not None:
+        ge = _skin_ge(a)
+        max_row = [_kv(f"{SKIN_MAX_LABEL} (event, judged vs limit)",
+                       f"{ge}{a.skin_max_mgy_eq:.0f} mGy-Eq · "
+                       f"{ge}{a.skin_fraction_of_limit() * 100:.1f}% of the 1500 "
+                       f"mGy-Eq limit{_spe_pm(a, 'skin_max')}  "
+                       f"{'⚠ ' if loud else ''}{note}")]
+    else:
+        max_row = []
     calib_note = f"  ⚠ {a.validity_note}" if a.validity_note else ""
     skin_err = _spe_pm(a, "skin_rbe") if a.skin_mgy_eq is not None else ""
     return [
         _kv("◆ BFO EVENT DOSE", f"{a.event_msv:.0f} {a.unit}{_spe_pm(a)}"),
         _kv("Verdict (30-day BFO limit)", verdict),
-        _kv("Skin dose, RBE-weighted (event)", skin_line + skin_err
-            + (f"  {'⚠ ' if _spe_skin_note(a)[1] else ''}{_spe_skin_note(a)[0]}; "
-               f"{spe_phantom_note('skin')}" if a.skin_mgy_eq is not None else "")),
+        *max_row,
+        _kv("Skin dose, body average (event)", skin_line + skin_err
+            + ((f"  {spe_phantom_note('skin')}" if max_row else
+                f"  {'⚠ ' if loud else ''}{note}; {spe_phantom_note('skin')}")
+               if a.skin_mgy_eq is not None else "")),
         _kv("Skin dose-equivalent (event, NASA Q)",
             f"{a.skin_msv:.0f} mSv" if a.skin_msv is not None else "n/a"),
         _kv("Absorbed dose, BFO (event)",
@@ -2673,12 +2711,16 @@ def _spe_analysis_body(a, job):
                  "the effective dose by ×0.84–1.10, BFO by ×0.80–0.92 and skin by "
                  "×0.87–0.98, so this is a measured ~10–20% spread, not a bias. "
                  "The BFO tracks NASA's CAM model (Bier et al. 1998) and sits inside "
-                 "the JAXA–NASA–RSA spread (Shavers et al. 2024). Skin is the "
-                 "0–5 mm shell averaged over the whole body, close to JAXA's organ "
-                 "skin; NASA and RSA score point skin, which reads ~3× higher at "
-                 "5 g/cm² and ~2× at 20 g/cm² Al. Not in the ±: the missing "
-                 "regolith floor albedo, phantom size, the skin definition, and the "
-                 "sky-fraction choice above.",
+                 "the JAXA–NASA–RSA spread (Shavers et al. 2024). The skin limit "
+                 "is judged on the most-exposed skin: the 50–100 µm layer on the top "
+                 "30° of the body, transported as a ratio to the whole-body 0–5 mm "
+                 "average (×1.7–3.3 on Al walls, ×4–8 in the EVA suit; NASA/RSA "
+                 "point skin, Shavers 2024, sits at ×2.7 / ×2.0 for Oct-89 at 5 / "
+                 "20 g/cm², a check only). The body average (≈ JAXA organ skin) is "
+                 "shown alongside. On poly walls the most-exposed factor is not "
+                 "measured and the body average is shown. Not in the ±: the missing "
+                 "regolith floor albedo, phantom size, and the sky-fraction choice "
+                 "above.",
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]
@@ -2832,9 +2874,18 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
     if spe is not None:
         s = spe.summary("nasa_30day")
         skin_txt = (f"{spe.skin_mgy_eq:.0f} mGy-Eq "
-                    f"({spe.skin_fraction_of_limit() * 100:.1f}% of the 1500 mGy-Eq "
-                    "30-day skin limit)"
+                    f"({spe.skin_avg_fraction_of_limit() * 100:.1f}% of the 1500 "
+                    "mGy-Eq 30-day skin limit)"
                     if spe.skin_mgy_eq is not None else "n/a")
+        if spe.skin_max_mgy_eq is not None:
+            ge = _skin_ge(spe)
+            skin_max_lines = [
+                f"- **{SKIN_MAX_LABEL} (judged vs the 1500 mGy-Eq 30-day skin "
+                f"limit): {ge}{spe.skin_max_mgy_eq:.0f} mGy-Eq "
+                f"({ge}{spe.skin_fraction_of_limit() * 100:.1f}%)"
+                f"{_spe_pm(spe, 'skin_max')}** — {_spe_skin_note(spe)[0]}"]
+        else:
+            skin_max_lines = []
         L += ["## Gate 2 — solar particle event (acute)" if combined
               else "## Scenario — solar particle event (acute)",
               f"- Event: {spe.scenario_name}",
@@ -2850,8 +2901,11 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                  else "n/a")
               + (f" — {spe_phantom_note('E')}" if spe.effective_msv is not None
                  else ""),
-              f"- Skin event dose (RBE 1.5 × absorbed, 0–0.5 cm shell): {skin_txt}"
-              + (_spe_pm(spe, "skin_rbe") + f" — {_spe_skin_note(spe)[0]}"
+              *skin_max_lines,
+              f"- Skin event dose, body average (RBE 1.5 × absorbed, 0–0.5 cm "
+              f"shell): {skin_txt}"
+              + (_spe_pm(spe, "skin_rbe")
+                 + ("" if skin_max_lines else f" — {_spe_skin_note(spe)[0]}")
                  if spe.skin_mgy_eq is not None else ""),
               f"- Skin event dose-equivalent (NASA Q, reference): "
               + (f"{spe.skin_msv:.0f} mSv" if spe.skin_msv is not None else "n/a"),
@@ -2873,9 +2927,8 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               + _pm(spe.rel_err, sep="±", unknown="n/a"),
               "- Not in the ±: regolith floor albedo (kernel is a shell in vacuum), "
               "phantom size (20 cm ICRP-depth-organ phantom: E ×0.84–1.10, "
-              "BFO ×0.80–0.92, skin ×0.87–0.98, measured), skin definition "
-              "(body-averaged; NASA/RSA point skin ~2–3× higher on thin walls), "
-              "sky-fraction choice",
+              "BFO ×0.80–0.92, skin ×0.87–0.98, measured), most-exposed skin below "
+              "10 MeV where flagged ≥, sky-fraction choice",
               f"- Method: depth-resolved response-kernel fold (variance-reduced)"
               + (f"  ⚠ {spe.validity_note}" if spe.validity_note else "")]
 
