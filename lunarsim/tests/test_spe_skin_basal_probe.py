@@ -93,8 +93,8 @@ class Bins(unittest.TestCase):
 
 def _fake(out, man, fn):
     vols = bp.skin_volumes()
-    edges = man["bin_edges_mev"]
     for r in man["runs"]:
+        edges = bp.manifest_edges(man, r["material"], r["wall_gcm2"])
         phi = sc._phi(r["material"], r["wall_gcm2"])
         d = out / "runs" / r["name"]
         for v in vols:
@@ -147,6 +147,75 @@ class RoundTrip(unittest.TestCase):
             bp.emit(td / "b", points=[("aluminium", 0.5)], seeds=1)
             with self.assertRaises(SystemExit):
                 bp.collect(td / "b", td / "k.json")
+
+
+class AlSet(unittest.TestCase):
+    WINDOWS = {0.0: (10, 40), 2.0: (20, 85), 5.0: (30, 140), 10.0: (50, 240),
+               20.0: (70, 350)}
+
+    def test_windows_span_threshold_and_are_nodes(self):
+        for m, w in bp.AL_POINTS:
+            lo, hi = bp.bin_window(m, w, "al")
+            self.assertEqual((lo, hi), self.WINDOWS[w])
+            self.assertIn(lo, sdk.NODES_MEV)
+            self.assertIn(hi, sdk.NODES_MEV)
+            if w > 0:
+                self.assertLess(lo, bp.basal_threshold_mev(m, w, 0.005))
+                self.assertGreater(hi, bp.basal_threshold_mev(m, w, 0.010))
+            e = bp.point_edges(m, w, "al")
+            self.assertEqual((e[0], e[-1]), (lo, hi))
+            for a, b in zip(e, e[1:]):              # same log width as the thin set
+                self.assertAlmostEqual(math.log(b / a), math.log(bp.BIN_RATIO), delta=0.002)
+        self.assertEqual(bp.point_edges("evasuit", 0.25), bp.bin_edges())
+
+    def test_bin_param_file_window(self):
+        e = bp.point_edges("aluminium", 5.0, "al")
+        b = bp.build_param_file("aluminium", 5.0, "bin", 0, 1, edges=e)
+        self.assertIn("BeamEnergySpectrumValues  = 6 29.999 30 ", b)
+
+    def _run(self, fn, pts, seeds=2):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            td = Path(td)
+            n = bp.emit(td / "b", points=pts, seeds=seeds, probe_set="al")
+            man = json.loads((td / "b" / "manifest.json").read_text())
+            self.assertEqual(man["probe_set"], "al")
+            self.assertNotIn("bin_edges_mev", man)
+            _fake(td / "b", man, fn)
+            K = bp.collect(td / "b", td / "k.json")
+            return n, K, bp.analyse(K, events=("aug1972",))["aug1972"]
+
+    def test_flat_response_full_integral(self):
+        # node below 30 + bins 30-140 + node above: flat response -> total fluence
+        n, K, rows = self._run(lambda v, e: 1e-9, [("aluminium", 5.0)])
+        self.assertEqual(n, (len(sdk.NODES_MEV) + 40) * 2)
+        r = rows[0]
+        self.assertEqual(r["window_mev"], (30.0, 140.0))
+        for k in ("cap", "basal_cap", "der2"):
+            self.assertAlmostEqual(r["bin"][k], 1.0, places=9)
+        tot = sum(sdk._k2021_bins("aug1972", [10.0, sdk.NODES_MEV[-1]]))
+        self.assertAlmostEqual(r["bin"]["avg"] / (1e-9 * tot), 1.0, places=6)
+        self.assertAlmostEqual(r["bin"]["avg"] / r["node"]["avg"], 1.0, places=6)
+
+    def test_lower_part_is_node_fold(self):
+        # response only below the window: bin fold == node fold exactly
+        fn = lambda v, e: 1e-9 * (1.0 if e < 25 else 0.0) + 1e-15
+        _n, _K, rows = self._run(fn, [("aluminium", 5.0)])
+        r = rows[0]
+        self.assertAlmostEqual(r["bin"]["avg"] / r["node"]["avg"], 1.0, delta=1e-3)
+
+    def test_count(self):
+        n = sum(len(sdk.NODES_MEV) + len(bp.point_edges(m, w, "al")) - 1
+                for m, w in bp.AL_POINTS) * sdk.SEEDS
+        self.assertEqual(n, 2816)
+
+    def test_thin_json_without_point_edges(self):
+        # a 7240229-era JSON has bin edges in meta only
+        _n, K, _ = self._run(lambda v, e: 1e-9, [("aluminium", 0.0)])
+        for p in K["points"]:
+            p.pop("bin_edges_mev")
+        K["meta"]["bin_edges_mev"] = bp.bin_edges()
+        r = bp.analyse(K, events=("aug1972",))["aug1972"][0]
+        self.assertEqual(r["window_mev"], (10.0, 40.0))
 
 
 class SpectrumSmoke(unittest.TestCase):

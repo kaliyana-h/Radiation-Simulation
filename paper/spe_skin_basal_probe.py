@@ -39,6 +39,17 @@ TARGET-BLIND: nothing is fitted and nothing feeds SKIN_MAX_FACTOR. The Wilson co
 is printed for comparison only. Whether to change the shipped suit factor is the user's call.
 
 Usage (PC, from ~/topas):  bash paper/run_spe_basal_probe.sh
+
+Second set ("al", 2026-12-09). The thin set found bin/node 0.69-0.85 on the basal
+factor at every point, from the log-log / linear-from-zero interpolation across the
+range threshold, not a basal spike. The shipped Al factors (0/2/5/10/20 g/cm2) came
+from the same node fold and their thresholds (41-149 MeV at 2-20) lie above 40 MeV.
+`--set al` reruns those five walls. Each gets its own bin window, bounded by production
+nodes: lo = the node at or below max(10, E_thr50/2), hi = the node at or above
+max(40, 2 E_thr100). Bins have the same log width as the thin set (~3.9%). The bin fold
+is then node fold below lo, bins lo-hi, and node fold above hi. Below lo,
+primaries cannot reach the skin, so the response is small and smooth there.
+Usage: bash paper/run_spe_basal_probe_al.sh
 """
 from __future__ import annotations
 
@@ -82,19 +93,49 @@ SPEC_EPS = 1e-3                          # MeV
 EVENTS = ("feb1956", "oct1989", "aug1972")
 # Wilson et al. 2006 Table 4, Aug-72 CAM skin, free space cSv/100 / 2 (their lunar rule).
 # Report-only: never fitted to.
-WILSON_LUNAR_SKIN = {("evasuit", 0.25): 46.75, ("aluminium", 1.0): 17.8}
+WILSON_LUNAR_SKIN = {("evasuit", 0.25): 46.75, ("aluminium", 1.0): 17.8,
+                     ("aluminium", 5.0): 2.1, ("aluminium", 10.0): 0.55}
 GUI_SKY, Q_SKIN = 0.5, 1.5               # production sky fraction; mGy-Eq RBE for skin
+# Probe sets: "thin" = the first PC run (7240229), fixed 10-40 MeV window;
+# "al" = the shipped SKIN_MAX_FACTOR aluminium walls, per-point windows (bin_window).
+AL_POINTS = [("aluminium", 0.0), ("aluminium", 2.0), ("aluminium", 5.0),
+             ("aluminium", 10.0), ("aluminium", 20.0)]
+SETS = {"thin": POINTS, "al": AL_POINTS}
+BIN_RATIO = (BIN_HI / BIN_LO) ** (1.0 / N_BINS)   # one bin's width, kept in every window
 DEST = HERE / "spe_skin_basal_probe.json"
 REPORT = HERE / "spe_skin_basal_probe_report.txt"
+DEST_AL = HERE / "spe_skin_basal_probe_al.json"
+REPORT_AL = HERE / "spe_skin_basal_probe_al_report.txt"
 SMOKE_RANGE = (10.0, 40.0)
 SMOKE_HIST = 20000
 
 
-def bin_edges() -> list:
-    r = (BIN_HI / BIN_LO) ** (1.0 / N_BINS)
-    e = [BIN_LO * r ** k for k in range(N_BINS + 1)]
-    e[-1] = BIN_HI
+def bin_edges(lo: float = BIN_LO, hi: float = BIN_HI, n=None) -> list:
+    """Geometric bin edges lo..hi; n defaults to the thin-set bin width."""
+    if n is None:
+        n = max(1, round(math.log(hi / lo) / math.log(BIN_RATIO)))
+    r = (hi / lo) ** (1.0 / n)
+    e = [lo * r ** k for k in range(n + 1)]
+    e[0], e[-1] = lo, hi
     return e
+
+
+def bin_window(material: str, wall: float, probe_set: str = "thin") -> tuple:
+    """(lo, hi) MeV of the bin window, both production nodes. Thin set: 10-40."""
+    if probe_set == "thin":
+        return BIN_LO, BIN_HI
+    t50 = basal_threshold_mev(material, wall, 0.005) if wall > 0 else 0.0
+    t100 = basal_threshold_mev(material, wall, 0.010) if wall > 0 else 0.0
+    nodes = sdk.NODES_MEV
+    lo = max(e for e in nodes if e <= max(BIN_LO, 0.5 * t50) + 1e-9)
+    hi = min(e for e in nodes if e >= max(BIN_HI, 2.0 * t100) - 1e-9)
+    return lo, hi
+
+
+def point_edges(material: str, wall: float, probe_set: str = "thin") -> list:
+    if probe_set == "thin":
+        return bin_edges()
+    return bin_edges(*bin_window(material, wall, probe_set))
 
 
 def hi_nodes() -> list:
@@ -135,14 +176,15 @@ def _to_spectrum(text: str, lo: float, hi: float) -> str:
 
 
 def build_param_file(material: str, wall: float, kind: str, idx: int, seed: int,
-                     threads: int = 1) -> str:
-    """kind 'node': production mono node idx; 'bin': uniform bin idx of bin_edges()."""
+                     threads: int = 1, edges=None) -> str:
+    """kind 'node': production mono node idx; 'bin': uniform bin idx of edges
+    (default: the thin-set bin_edges())."""
     if kind == "node":
         return sc.build_param_file(material, wall, sdk.NODES_MEV[idx], seed, threads,
                                    layers=FINE_LAYERS)
     if kind != "bin":
         raise ValueError(kind)
-    e = bin_edges()
+    e = bin_edges() if edges is None else edges
     lo, hi = e[idx], e[idx + 1]
     text = sc.build_param_file(material, wall, math.sqrt(lo * hi), seed, threads,
                                layers=FINE_LAYERS)
@@ -155,33 +197,48 @@ def run_name(material: str, wall: float, kind: str, idx: int, seed: int) -> str:
     return f"basal_{material}_w{wall:g}_{kind}{idx}_s{seed}"
 
 
-def _jobs(points):
-    for m, w in points:
-        for kind, n in (("node", len(sdk.NODES_MEV)), ("bin", N_BINS)):
-            for j in range(n):
-                yield m, w, kind, j
+def _pkey(material: str, wall: float) -> str:
+    return f"{material}|{float(wall):g}"
 
 
-def emit(out: Path, points=None, seeds: int = sdk.SEEDS, threads: int = 1) -> int:
-    points = POINTS if points is None else points
+def manifest_edges(man: dict, material: str, wall: float) -> list:
+    """Bin edges of one point (per-point in the al set, shared in the thin set)."""
+    pe = man.get("point_edges_mev")
+    return pe[_pkey(material, wall)] if pe else man["bin_edges_mev"]
+
+
+def emit(out: Path, points=None, seeds: int = sdk.SEEDS, threads: int = 1,
+         probe_set: str = "thin") -> int:
+    points = SETS[probe_set] if points is None else points
     runs = out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    man = {"harness": "spe_skin_basal_probe",
+    edges = {_pkey(m, w): point_edges(m, w, probe_set) for m, w in points}
+    man = {"harness": "spe_skin_basal_probe", "probe_set": probe_set,
            "points": [[m, float(w)] for m, w in points],
-           "nodes_mev": [float(e) for e in sdk.NODES_MEV], "bin_edges_mev": bin_edges(),
+           "nodes_mev": [float(e) for e in sdk.NODES_MEV],
            "seeds": seeds, "layers": FINE_LAYERS, "zenith_bands": sc.ZENITH_BANDS,
            "runs": []}
-    for m, w, kind, j in _jobs(points):
-        for s in range(1, seeds + 1):
-            rn = run_name(m, w, kind, j, s)
-            (runs / rn).mkdir(exist_ok=True)
-            (runs / rn / "run.txt").write_text(build_param_file(m, w, kind, j, s, threads))
-            man["runs"].append({"name": rn, "material": m, "wall_gcm2": float(w),
-                                "kind": kind, "idx": j, "seed": s})
+    if probe_set == "thin":
+        man["bin_edges_mev"] = bin_edges()      # byte-compatible with the 7240229 batch
+    else:
+        man["point_edges_mev"] = edges
+    nbins = 0
+    for m, w in points:
+        e = edges[_pkey(m, w)]
+        nbins += len(e) - 1
+        for kind, n in (("node", len(sdk.NODES_MEV)), ("bin", len(e) - 1)):
+            for j in range(n):
+                for s in range(1, seeds + 1):
+                    rn = run_name(m, w, kind, j, s)
+                    (runs / rn).mkdir(exist_ok=True)
+                    (runs / rn / "run.txt").write_text(
+                        build_param_file(m, w, kind, j, s, threads, edges=e))
+                    man["runs"].append({"name": rn, "material": m, "wall_gcm2": float(w),
+                                        "kind": kind, "idx": j, "seed": s})
     (out / "manifest.json").write_text(json.dumps(man, indent=2))
     generate._write_runner(out)
-    print(f"{len(man['runs'])} runs ({len(points)} points x ({len(sdk.NODES_MEV)} nodes + "
-          f"{N_BINS} bins) x {seeds} seeds) -> {out}")
+    print(f"{len(man['runs'])} runs ({len(points)} points x {len(sdk.NODES_MEV)} nodes + "
+          f"{nbins} bins in all, x {seeds} seeds; set {probe_set}) -> {out}")
     return len(man["runs"])
 
 
@@ -195,9 +252,10 @@ def collect(out: Path, dest: Path = DEST) -> dict:
         raise SystemExit(f"{out}: not a spe_skin_basal_probe batch")
     seeds = man["seeds"]
     vols = skin_volumes()
-    nn = {"node": len(man["nodes_mev"]), "bin": len(man["bin_edges_mev"]) - 1}
     pts = []
     for m, w in man["points"]:
+        edges = manifest_edges(man, m, w)
+        nn = {"node": len(man["nodes_mev"]), "bin": len(edges) - 1}
         phi = sc._phi(m, w)
         R = {kind: {v: {q: [[0.0] * nn[kind] for _ in range(seeds)] for q in ("D", "N")}
                     for v in vols} for kind in nn}
@@ -213,9 +271,10 @@ def collect(out: Path, dest: Path = DEST) -> dict:
                                 raise SystemExit(f"missing/unreadable scorer output {f}")
                             R[kind][v][q][s - 1][j] = val / phi
         pts.append({"material": m, "wall_gcm2": w, "phi_ff_cm2": phi,
-                    "R_node": R["node"], "R_bin": R["bin"]})
+                    "bin_edges_mev": edges, "R_node": R["node"], "R_bin": R["bin"]})
     K = {"meta": {"harness": "paper/spe_skin_basal_probe.py",
-                  "nodes_mev": man["nodes_mev"], "bin_edges_mev": man["bin_edges_mev"],
+                  "probe_set": man.get("probe_set", "thin"),
+                  "nodes_mev": man["nodes_mev"], "bin_edges_mev": man.get("bin_edges_mev"),
                   "seeds": seeds, "layers": man["layers"],
                   "units": "Gy cm^2 per free-field fluence",
                   "provenance": generate._provenance()},
@@ -239,16 +298,30 @@ def fold_node(p: dict, nodes: list, ev: str, seeds_used: list) -> dict:
                            sdk.loglog_weights(ev, nodes), sky=1.0)
 
 
+def _node_index(nodes: list, e: float) -> int:
+    j = next((j for j, x in enumerate(nodes) if abs(x - e) < 1e-9), None)
+    if j is None:
+        raise ValueError(f"bin window edge {e:g} MeV is not a production node")
+    return j
+
+
 def fold_bin(p: dict, nodes: list, edges: list, ev: str, seeds_used: list) -> dict:
-    """Bin-mean response x K2021 bin fluence below edges[-1], node fold above."""
-    j0 = next(j for j, e in enumerate(nodes) if abs(e - edges[-1]) < 1e-9)
-    hi = nodes[j0:]
-    Rn = _mean_R(p["R_node"], seeds_used)
-    Rn = {v: {q: r[j0:] for q, r in Rq.items()} for v, Rq in Rn.items()}
-    upper = sdk.fold_loglog({"R": Rn}, sdk.loglog_weights(ev, hi), sky=1.0)
+    """Node fold below edges[0], bin-mean response x K2021 bin fluence over the
+    window, node fold above edges[-1]."""
+    jlo, jhi = _node_index(nodes, edges[0]), _node_index(nodes, edges[-1])
+    Rn_all = _mean_R(p["R_node"], seeds_used)
+
+    def part(a, b):
+        if b - a < 1:
+            return None
+        Rn = {v: {q: r[a:b + 1] for q, r in Rq.items()} for v, Rq in Rn_all.items()}
+        return sdk.fold_loglog({"R": Rn}, sdk.loglog_weights(ev, nodes[a:b + 1]), sky=1.0)
+
+    lower, upper = part(0, jlo), part(jhi, len(nodes) - 1)
     phi = sdk._k2021_bins(ev, edges)
     Rb = _mean_R(p["R_bin"], seeds_used)
-    return {v: {q: upper[v][q] + sum(f * r for f, r in zip(phi, Rb[v][q])) for q in Rq}
+    return {v: {q: ((lower[v][q] if lower else 0.0) + (upper[v][q] if upper else 0.0)
+                    + sum(f * r for f, r in zip(phi, Rb[v][q]))) for q in Rq}
             for v, Rq in Rb.items()}
 
 
@@ -271,13 +344,15 @@ def ratios(dose: dict, q: str = "D") -> dict:
 
 
 def analyse(K: dict, events=EVENTS) -> dict:
-    nodes, edges = K["meta"]["nodes_mev"], K["meta"]["bin_edges_mev"]
+    nodes = K["meta"]["nodes_mev"]
     seeds = K["meta"]["seeds"]
     allr = list(range(seeds))
     res = {}
     for ev in events:
         rows = []
         for p in K["points"]:
+            edges = p.get("bin_edges_mev") or K["meta"]["bin_edges_mev"]
+
             def both(used):
                 return {"node": ratios(fold_node(p, nodes, ev, used)),
                         "bin": ratios(fold_bin(p, nodes, edges, ev, used))}
@@ -298,6 +373,7 @@ def analyse(K: dict, events=EVENTS) -> dict:
             r_err = (math.sqrt((seeds - 1) / seeds * sum((x - mu) ** 2 for x in rr))
                      if seeds > 1 else 0.0)
             rows.append({"material": p["material"], "wall_gcm2": p["wall_gcm2"],
+                         "window_mev": (edges[0], edges[-1]), "n_bins": len(edges) - 1,
                          "node": full["node"], "bin": full["bin"], "err": err,
                          "basal_bin_over_node": (full["bin"]["basal_cap"]
                                                  / full["node"]["basal_cap"]),
@@ -332,10 +408,13 @@ def shipped_basal(material: str, wall: float, ev: str):
 def report(kernel: Path = DEST, events=EVENTS, out=None) -> dict:
     K = json.loads(Path(kernel).read_text())
     res = analyse(K, events)
-    L = ["Basal-layer probe (paper/spe_skin_basal_probe.py): node fold (production) vs",
-         "bin fold (10-40 MeV bin-averaged response). Ratios to the body-averaged 0-5 mm",
-         "skin; cap = 0-30 deg zenith; basal = 50-100 um in the cap; +- = seed jackknife.",
-         "E_thr = CSDA energy reaching 50 / 100 um of skin behind the wall.",
+    L = ["Basal-layer probe (paper/spe_skin_basal_probe.py, set "
+         f"{K['meta'].get('probe_set', 'thin')}): node fold (production) vs",
+         "bin fold (bin-averaged response over the window, node fold outside it). Ratios",
+         "to the body-averaged 0-5 mm skin; cap = 0-30 deg zenith; basal = 50-100 um in",
+         "the cap; +- = seed jackknife. E_thr = CSDA energy reaching 50 / 100 um of skin",
+         "behind the wall. avg bin/shipped = bin-fold body-average skin over the shipped",
+         "production kernel skin at this wall (sky 1; ~1 if the body average is unbiased).",
          "Wilson 2006 T4 Aug-72 CAM skin, lunar = free space / 2 (report-only).", ""]
     for ev in events:
         L.append(f"== {ev}")
@@ -346,9 +425,12 @@ def report(kernel: Path = DEST, events=EVENTS, out=None) -> dict:
             t100 = basal_threshold_mev(m, w, 0.010)
             sh = shipped_basal(m, w, ev)
             shs = f"{sh:.2f}" if sh else "n/a"
+            lo, hi = r["window_mev"]
             L.append(f"  {m[:4]} {w:g} g/cm2   E_thr {t50:.1f}/{t100:.1f} MeV   "
-                     f"shipped basal {shs}")
-            L.append(f"    avg skin bin/node {b['avg'] / n['avg']:.3f}   "
+                     f"bins {lo:g}-{hi:g} MeV x{r['n_bins']}   shipped basal {shs}")
+            ss = sc.shipped_skin(m, w, ev)
+            sss = f"{b['avg'] / ss:.3f}" if ss else "n/a"
+            L.append(f"    avg skin bin/node {b['avg'] / n['avg']:.3f}   bin/shipped {sss}   "
                      f"cap node {n['cap']:.2f}±{en['cap']:.2f}  bin {b['cap']:.2f}±{eb['cap']:.2f}")
             L.append(f"    basal node {n['basal_cap']:.2f}±{en['basal_cap']:.2f}  "
                      f"bin {b['basal_cap']:.2f}±{eb['basal_cap']:.2f}   bin/node "
@@ -458,6 +540,7 @@ def main(argv=None) -> int:
     pe.add_argument("--out", type=Path, required=True)
     pe.add_argument("--seeds", type=int, default=sdk.SEEDS)
     pe.add_argument("--threads", type=int, default=1)
+    pe.add_argument("--set", dest="probe_set", choices=sorted(SETS), default="thin")
     pc = sub.add_parser("collect")
     pc.add_argument("--out", type=Path, required=True)
     pc.add_argument("--dest", type=Path, default=DEST)
@@ -478,7 +561,7 @@ def main(argv=None) -> int:
               f"{'PASS' if r['pass'] else 'FAIL'}")
         return 0 if r["pass"] else 1
     elif a.cmd == "emit":
-        emit(a.out, seeds=a.seeds, threads=a.threads)
+        emit(a.out, seeds=a.seeds, threads=a.threads, probe_set=a.probe_set)
     elif a.cmd == "collect":
         collect(a.out, a.dest)
     else:

@@ -2202,6 +2202,85 @@ SPE_EXTRAPOLATED_FRACTION = 0.10
 SPE_BFO_SHELL = "mid"
 SPE_BFO_RBE = 1.5
 
+# Most-exposed skin: the production skin shell is the 0-5 mm layer averaged over the
+# whole body (JAXA-style organ mean). NASA/RSA report skin at a point (Shavers et al.
+# 2024), and a skin limit exists to stop local tissue reactions, so the 1500 mGy-Eq
+# 30-day skin limit is judged on the upward-facing skin instead: the basal layer
+# (50-100 um, near the 0.07 mm radiation-protection skin depth) of the 0-30 deg
+# zenith cap, as a ratio to the body average. Measured by transport (paper/
+# spe_skin_cap.py, PC run aa47d2b, r15 phantom, K2021, sky 1; +- = seed jackknife).
+# Target-blind: Shavers' Oct-89 point/average ratios (x2.7 @5, x2.0 @20) are a
+# check only (basal 2.41 / 2.14). Rows: (wall g/cm2, factor, 1-sigma).
+#
+# Two folds. The aa47d2b rows (Al 0/2/5/10/20, listed in SKIN_MAX_NODE_FOLD) fold
+# the 31 mono production nodes. The basal-layer probe (paper/spe_skin_basal_probe.py,
+# PC run 7240229) showed that this node fold reads the basal factor 15-31% HIGH at
+# thin walls (bin/node 0.69-0.85). The log-log / linear-from-zero interpolation
+# across the range threshold is the cause; there is no basal Bragg spike. So the
+# suit and Al 0.25/0.5/1.0 rows are the probe's BIN fold: a bin-averaged response
+# over 10-40 MeV in 36 uniform bins, node fold above. The node-fold rows stay until
+# the Al bin probe (paper/run_spe_basal_probe_al.sh) measures them. Their thresholds
+# (41-149 MeV at 2-20 g/cm2) lie outside 10-40, so their bias is unmeasured.
+SKIN_MAX_FACTOR = {
+    "aluminium": {
+        "feb1956": ((0.0, 3.25, 0.31), (0.25, 4.27, 0.38), (0.5, 3.21, 0.27),
+                    (1.0, 2.69, 0.18), (2.0, 2.23, 0.22), (5.0, 2.03, 0.15),
+                    (10.0, 1.78, 0.14), (20.0, 1.67, 0.15)),
+        "oct1989": ((0.0, 2.77, 0.26), (0.25, 3.54, 0.31), (0.5, 2.96, 0.25),
+                    (1.0, 2.72, 0.18), (2.0, 2.43, 0.23), (5.0, 2.41, 0.18),
+                    (10.0, 2.18, 0.18), (20.0, 2.14, 0.22)),
+        "aug1972": ((0.0, 4.09, 0.39), (0.25, 6.25, 0.53), (0.5, 4.45, 0.38),
+                    (1.0, 3.58, 0.23), (2.0, 3.02, 0.30), (5.0, 2.88, 0.29),
+                    (10.0, 2.59, 0.24), (20.0, 2.39, 0.26)),
+    },
+    "evasuit": {
+        "feb1956": ((0.25, 3.75, 0.33),),
+        "oct1989": ((0.25, 3.26, 0.30),),
+        "aug1972": ((0.25, 5.25, 0.45),),
+    },
+}
+# (material, wall) rows still from the node fold (may read high, see above)
+SKIN_MAX_NODE_FOLD = frozenset({("aluminium", 0.0), ("aluminium", 2.0),
+                                ("aluminium", 5.0), ("aluminium", 10.0),
+                                ("aluminium", 20.0)})
+SKIN_MAX_SPECTRUM = "k2021"   # the spectrum the factors were transported with
+
+
+def skin_max_factor(depth_gcm2, event, material="aluminium", spectrum="k2021"):
+    """Most-exposed / body-averaged skin dose ratio at this wall, or None where it
+    was not measured (other materials, legacy King spectrum, unknown event/depth).
+
+    Returns {"factor", "rel_err", "held", "node_fold"}: piecewise-linear in wall
+    depth between the measured points, held flat outside them. held is "above"
+    beyond the deepest point (the factor still falls with depth there, so the held
+    value reads HIGH), "single" for the suit's one point, else None. node_fold is
+    True when a row with weight in the result is in SKIN_MAX_NODE_FOLD."""
+    if depth_gcm2 is None or spectrum != SKIN_MAX_SPECTRUM:
+        return None
+    pts = SKIN_MAX_FACTOR.get(material, {}).get(event)
+    if not pts:
+        return None
+    x = max(float(depth_gcm2), 0.0)
+    nf = lambda *ws: any((material, w) in SKIN_MAX_NODE_FOLD for w in ws)
+    if len(pts) == 1:
+        w, f, s = pts[0]
+        return {"factor": f, "rel_err": s / f, "held": "single", "node_fold": nf(w)}
+    if x <= pts[0][0]:
+        w, f, s = pts[0]
+        return {"factor": f, "rel_err": s / f, "held": None, "node_fold": nf(w)}
+    if x >= pts[-1][0]:
+        w, f, s = pts[-1]
+        return {"factor": f, "rel_err": s / f,
+                "held": "above" if x > pts[-1][0] else None, "node_fold": nf(w)}
+    for (x0, f0, s0), (x1, f1, s1) in zip(pts, pts[1:]):
+        if x <= x1:
+            t = (x - x0) / (x1 - x0)
+            f = f0 + (f1 - f0) * t
+            used = [w for w, wt in ((x0, 1 - t), (x1, t)) if wt > 1e-12]
+            return {"factor": f, "rel_err": (s0 / f0) + ((s1 / f1) - (s0 / f0)) * t,
+                    "held": None, "node_fold": nf(*used)}
+    return None
+
 
 @dataclass
 class SPEAssessment:
@@ -2269,6 +2348,12 @@ class SPEAssessment:
     # uncertainty and below-fit share, not the NASA-Q (N) ones.
     skin_rbe_spectrum_uncert: Optional[float] = None
     skin_rbe_below_fit_fraction: Optional[float] = None
+    # most-exposed skin = body-averaged skin x skin_max_factor (SKIN_MAX_FACTOR);
+    # None where not measured (polyethylene, King, unknown event)
+    skin_max_factor: Optional[float] = None
+    skin_max_factor_rel_err: Optional[float] = None
+    skin_max_held: Optional[str] = None       # see skin_max_factor()
+    skin_max_node_fold: bool = False          # factor from the node fold (may read high)
 
     @property
     def total_rel_err(self) -> Optional[float]:
@@ -2374,8 +2459,62 @@ class SPEAssessment:
         """MC error of skin_mgy_eq (the skin shell's absorbed-dose error)."""
         return self.skin_rel_err
 
+    @property
+    def skin_max_mgy_eq(self) -> Optional[float]:
+        """Most-exposed skin in mGy-Eq: the upward-facing basal layer (50-100 um,
+        0-30 deg zenith cap) = skin_mgy_eq x the measured factor. None where the
+        factor was not measured."""
+        if self.skin_mgy_eq is None or self.skin_max_factor is None:
+            return None
+        return self.skin_mgy_eq * self.skin_max_factor
+
+    @property
+    def skin_max_rel_err(self) -> Optional[float]:
+        """MC error of skin_max_mgy_eq: skin shell (+) factor jackknife."""
+        if self.skin_max_factor is None:
+            return None
+        return math.hypot(self.skin_rel_err or 0.0, self.skin_max_factor_rel_err or 0.0)
+
+    @property
+    def skin_max_spectrum_uncert(self) -> Optional[float]:
+        return self.skin_rbe_spectrum_uncert
+
+    @property
+    def skin_max_below_fit_fraction(self) -> Optional[float]:
+        return self.skin_rbe_below_fit_fraction
+
+    @property
+    def skin_max_lower_bound_reasons(self) -> list:
+        """Why skin_max_mgy_eq is a lower bound ([] when it is a central value)."""
+        if self.skin_max_factor is None:
+            return []
+        r = []
+        if (self.skin_rbe_below_fit_fraction or 0.0) >= SPE_EXTRAPOLATED_FRACTION:
+            r.append("soft protons reach the skin; the kernel stops at 10 MeV, and "
+                     "protons below that would add to the 50–100 µm layer")
+        if (self.horizon_deg or 0.0) > 0.0:
+            r.append("the factor was measured under an open sky; a horizon removes "
+                     "low-elevation dose from the average more than from the top")
+        return r
+
+    @property
+    def skin_max_lower_bound(self) -> bool:
+        return bool(self.skin_max_lower_bound_reasons)
+
+    @property
+    def skin_limit_mgy_eq(self) -> Optional[float]:
+        """The skin value the 1500 mGy-Eq limit is judged on: most-exposed where
+        measured, else the body average."""
+        v = self.skin_max_mgy_eq
+        return self.skin_mgy_eq if v is None else v
+
     def skin_fraction_of_limit(self) -> Optional[float]:
-        """skin_mgy_eq / the 1500 mGy-Eq 30-day skin limit."""
+        """skin_limit_mgy_eq / the 1500 mGy-Eq 30-day skin limit."""
+        v = self.skin_limit_mgy_eq
+        return None if v is None else v / DOSE_LIMITS_MSV["nasa_30day_skin"]
+
+    def skin_avg_fraction_of_limit(self) -> Optional[float]:
+        """Body-averaged skin_mgy_eq / the 1500 mGy-Eq limit (reference)."""
         v = self.skin_mgy_eq
         return None if v is None else v / DOSE_LIMITS_MSV["nasa_30day_skin"]
 
@@ -2469,6 +2608,8 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         hd, hd_sem, eff_q = bd, bd_sem, SPE_BFO_RBE
         h_su, h_sb = pick(du, SPE_BFO_SHELL, "D"), pick(bl, SPE_BFO_SHELL, "D")
     rel_err = (hd_sem / hd) if hd else None
+    smx = skin_max_factor(fold["depth_gcm2"], getattr(scenario, "event", "") or "",
+                          fold["kernel_material"], fold["spectrum"])
 
     return SPEAssessment(
         event_dose_gy=hd,
@@ -2509,6 +2650,10 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         bfo_rel_err=(bd_sem / bd) if bd else None,
         skin_rbe_spectrum_uncert=pick(du, "skin", "D"),
         skin_rbe_below_fit_fraction=pick(bl, "skin", "D"),
+        skin_max_factor=smx["factor"] if smx else None,
+        skin_max_factor_rel_err=smx["rel_err"] if smx else None,
+        skin_max_held=smx["held"] if smx else None,
+        skin_max_node_fold=bool(smx and smx.get("node_fold")),
     )
 
 

@@ -142,13 +142,19 @@ GCR_ORGAN_DEPTH_CAP = 0.10
 # Measured phantom-size spread for SPE quantities: r20/r15 ratio ranges over the
 # three events, Al walls 0-200 g/cm2 (PC 2026-12-08; Aug 150-200 unconverged).
 SPE_PHANTOM_RANGE = {"E": (0.84, 1.10), "skin": (0.87, 0.98), "bfo": (0.80, 0.92)}
-# Skin-definition gap (Shavers et al. 2024, Oct-1989 SPE = Table 6 - Table 5): our
-# skin is the 0-0.5 cm shell averaged over the whole sphere, which in a 2pi field
-# self-shields its ground-facing half -- like JAXA's organ-mean skin (ours/JAXA
-# 1.0 at 5, 1.4 at 20 g/cm2). NASA/RSA score point skin and read higher:
-# ours/NASA-RSA 0.35-0.39 at 5 and 0.49-0.51 at 20 g/cm2 Al. A definition, not a bug.
-SKIN_POINT_RATIO = ((5.0, 0.37), (20.0, 0.50))
-SKIN_NOTE_LOUD_BELOW = 20.0   # g/cm2: below this the point-skin gap is ~2-3x
+# Skin basis. The 1500 mGy-Eq skin limit is judged on the MOST-EXPOSED skin (the
+# upward-facing basal layer, dosimetry.SKIN_MAX_FACTOR, measured by transport); the
+# body-averaged 0-5 mm shell (~JAXA organ-mean) is shown alongside. Shavers et al.
+# 2024 (NASA/RSA point vs body average, Oct-89 x2.7 @5 / x2.0 @20 g/cm2 Al) is a
+# target-blind cross-check of the measured factors, not an input.
+SKIN_MAX_LABEL = "Skin, most-exposed area"
+SKIN_MAX_TOOLTIP = (
+    "Dose to the skin on the upward side of the body, where solar protons arrive "
+    "from open sky; the ground shields the other side. Taken at the basal layer "
+    "(50–100 µm deep, top 30° of the body). NASA and the Russian agency report skin "
+    "at a point like this, and the skin limit exists to prevent local skin injury. "
+    "'Body average' spreads the same energy over the whole skin, which is how JAXA "
+    "reports it.")
 
 
 def _interp_clamped(pts, x: float) -> float:
@@ -191,22 +197,41 @@ def spe_phantom_note(quantity: str = "E"):
             f"×{r[0]:.2f}–{r[1]:.2f} (measured, not in ±)")
 
 
-def skin_point_ratio(ad_gcm2) -> float:
-    """Our body-averaged skin / NASA-RSA point skin (Shavers 2024), held flat
-    outside the 5-20 g/cm2 Al points."""
-    return _interp_clamped(SKIN_POINT_RATIO, max(float(ad_gcm2 or 0.0), 0.0))
+def spe_skin_note(a):
+    """(text, loud) note on the basis of an SPE skin headline (advisory).
 
-
-def spe_skin_definition_note(ad_gcm2):
-    """Skin-definition note for any SPE skin headline. Returns (text, loud): loud
-    below SKIN_NOTE_LOUD_BELOW g/cm2 or when the depth is unknown."""
-    base = ("body-averaged 0–5 mm skin shell (≈ JAXA organ-mean skin); "
-            "NASA/RSA point skin reads higher")
-    if ad_gcm2 is None:
-        return base + " (Shavers et al. 2024)", True
-    k = 1.0 / skin_point_ratio(ad_gcm2)
-    loud = float(ad_gcm2) < SKIN_NOTE_LOUD_BELOW
-    return f"{base}, ~×{k:.1f} at this wall (Shavers et al. 2024)", loud
+    With a measured most-exposed factor: names the factor and why it may be a lower
+    bound (loud) or held above 20 g/cm2 (reads high). Without one (poly, King,
+    unknown event): says the shown skin is the body average and, where the event
+    is known, quotes the aluminium factor at this depth for scale (loud)."""
+    from .dosimetry import skin_max_factor
+    f = getattr(a, "skin_max_factor", None)
+    if f is not None:
+        t = (f"most-exposed = body-averaged skin × {f:.2f} (upward-facing basal layer, "
+             "measured by transport)")
+        held = getattr(a, "skin_max_held", None)
+        if held == "above":
+            t += "; factor held at its 20 g/cm² value (still falling with depth, reads high)"
+        elif held == "single":
+            t += "; factor measured at one suit thickness only"
+        if getattr(a, "skin_max_node_fold", False):
+            t += ("; factor from the mono-node fold, which read 15–31% high where "
+                  "bin-checked (aluminium bin probe pending)")
+        reasons = list(getattr(a, "skin_max_lower_bound_reasons", []) or [])
+        if reasons:
+            t += "; lower bound: " + "; ".join(reasons)
+        return t, bool(reasons)
+    ad = getattr(a, "kernel_wall_gcm2", None)
+    mat = getattr(a, "kernel_material", "") or ""
+    spec = getattr(a, "spectrum", "") or ""
+    why = ("legacy King spectrum" if spec != "k2021" else
+           f"{mat or 'this material'} wall")
+    t = f"body-averaged 0–5 mm skin; most-exposed skin not measured for the {why}"
+    ref = skin_max_factor(ad, getattr(a, "event", "") or "", "aluminium", "k2021")
+    if ref is not None:
+        t += (f" (an aluminium wall of this depth gives most-exposed ×{ref['factor']:.1f}"
+              " the body average)")
+    return t, True
 
 
 def _ceiling_bias(ad_gcm2: float) -> float:
