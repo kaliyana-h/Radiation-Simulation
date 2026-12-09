@@ -177,6 +177,84 @@ class PolyAddDepths(unittest.TestCase):
             self.assertEqual(dosimetry._spe_depth_point(M, 1.0)["R"], p1["R"])
 
 
+class PolyExtend(unittest.TestCase):
+    """adddepths --extend (2026-12-09): poly depths ABOVE the 75 g/cm2 grid, with a
+    larger source stand-off where the 200 cm sphere no longer fits."""
+
+    def tearDown(self):
+        sdk.set_material("aluminium")
+
+    def test_standoff_unchanged_where_it_fits(self):
+        for m, st in sdk.MATERIAL_SETUP.items():
+            for d in st["depths"] + st.get("add_depths", []):
+                self.assertEqual(sdk.beam_radius_cm(d, m), config.BEAM_RADIUS_CM, (m, d))
+                self.assertEqual(sdk.world_half_cm(d, m), sdk.WORLD_HALF_CM, (m, d))
+        txt = sdk.build_param_file(75.0, 200.0, 1, material="polyethylene")
+        self.assertIn(f"d:Ge/BeamRadius = {config.BEAM_RADIUS_CM:.1f} cm", txt)
+        self.assertNotIn("stand-off", txt)
+
+    def test_extended_geometry_fits(self):
+        ext = sdk.MATERIAL_SETUP["polyethylene"]["extend_depths"]
+        self.assertEqual(ext, [100.0, 150.0, 200.0])
+        for d in ext:
+            r_out = sdk.shell_outer_cm(d, "polyethylene")
+            R = sdk.beam_radius_cm(d, "polyethylene")
+            W = sdk.world_half_cm(d, "polyethylene")
+            spot = sdk.spot_cm(d, "polyethylene")
+            self.assertGreater(R, config.BEAM_RADIUS_CM)
+            self.assertLess(r_out, R)
+            self.assertLess((R * R + spot * spot) ** 0.5, W)
+            self.assertEqual(R % sdk.STANDOFF_STEP_CM, 0.0)
+            # smallest step that fits
+            Rm = R - sdk.STANDOFF_STEP_CM
+            self.assertFalse(r_out < Rm and (Rm * Rm + spot * spot) ** 0.5
+                             < Rm + sdk.WORLD_MARGIN_CM, d)
+            txt = sdk.build_param_file(d, 500.0, 1, material="polyethylene")
+            self.assertIn(f"d:Ge/BeamRadius = {R:.1f} cm", txt)
+            self.assertIn(f"d:Ge/World/HLX       = {W:.1f} cm", txt)
+            self.assertIn("stand-off", txt)
+            # same per-run free-field fluence rule (spot, histories) as every depth
+            self.assertEqual(sdk.phi_ff(d, material="polyethylene"),
+                             sdk.templates.phi_ff(spot, sdk.histories(d, material="polyethylene")))
+
+    def test_extend_round_trip(self):
+        sdk.set_material("polyethylene")
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.redirect_stdout(io.StringIO()):
+            td = Path(td)
+            base, add, dest = td / "base", td / "ext", td / "k.json"
+            sdk.emit(base, depths=[50.0, 75.0], seeds=2)
+            _fake_outputs(base, json.loads((base / "manifest.json").read_text()))
+            K0 = sdk.collect(base, dest)
+            with self.assertRaises(SystemExit):           # inside grid without --extend
+                sdk.adddepths_plan(K0, [100.0], seeds=2)
+            with self.assertRaises(SystemExit):           # --extend must go above
+                sdk.adddepths_plan(K0, [60.0], seeds=2, extend=True)
+            plan = sdk.adddepths_plan(K0, [100.0, 200.0], seeds=2, extend=True)
+            self.assertEqual(sorted(plan), [100.0, 200.0])
+            self.assertTrue(set(sdk.NODES_MEV) <= {e for e, _, _ in plan[200.0]})
+            sdk.topup_emit(add, dest, plan, new_depths=plan)
+            man = json.loads((add / "manifest.json").read_text())
+            self.assertEqual(man["new_depths"], [100.0, 200.0])
+            self.assertEqual({p["wall_gcm2"]: p["beam_radius_cm"] for p in man["points"]},
+                             {100.0: 250.0, 200.0: 950.0})
+            _fake_outputs(add, man)
+            M = sdk.topup_merge(dest, add, dest)
+            self.assertEqual(M["meta"]["depths_gcm2"], [50.0, 75.0, 100.0, 200.0])
+            p = M["H"]["points"][-1]
+            self.assertEqual(p["added_by"], str(add))
+            self.assertEqual(p["phi_ff_cm2"], sdk.phi_ff(200.0))
+            self.assertEqual(p["beam_radius_cm"], 950.0)
+            # the 75 g/cm2 point keeps its own measurements
+            j = M["meta"]["nodes_mev"].index(sdk.NODES_MEV[5])
+            self.assertEqual(M["H"]["points"][1]["R"]["skin"]["D"][j],
+                             K0["H"]["points"][1]["R"]["skin"]["D"][5])
+            # dosimetry would now treat a 150 g/cm2 poly wall as inside the grid
+            with mock.patch.object(dosimetry, "_load_spe_depth_kernel", lambda m: M):
+                self.assertEqual(dosimetry.spe_kernel_depth_range("polyethylene"),
+                                 (50.0, 200.0))
+
+
 def _scaled_kernel(material, max_depth, scale):
     """The shipped Al kernel relabelled as `material`, cut at max_depth, R x scale."""
     K = copy.deepcopy(dosimetry._load_spe_depth_kernel("aluminium"))

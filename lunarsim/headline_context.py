@@ -216,7 +216,7 @@ def spe_skin_note(a):
             t += "; factor measured at one suit thickness only"
         if getattr(a, "skin_max_node_fold", False):
             t += ("; factor from the mono-node fold, which read 15–31% high where "
-                  "bin-checked (aluminium bin probe pending)")
+                  "bin-checked")
         reasons = list(getattr(a, "skin_max_lower_bound_reasons", []) or [])
         if reasons:
             t += "; lower bound: " + "; ".join(reasons)

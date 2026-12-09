@@ -3,8 +3,8 @@
 The mean-shielding reweight claimed the SPE effective dose reads up to ~3x high; the
 transported 20 cm phantom refuted it (E r20/r15 0.84-1.10). Now: a measured
 phantom-size spread (advisory, never applied), a GCR reweight term capped at
-+-10%, and a skin-definition note (body-averaged vs NASA/RSA point skin, Shavers
-2024). None of it may move the band or any dose."""
++-10%, and a note on the skin basis (most-exposed vs body average; see
+test_skin_most_exposed.py). None of it may move the band or any dose."""
 import unittest
 
 from lunarsim import headline_context as hc
@@ -73,23 +73,29 @@ class SpePhantomNote(unittest.TestCase):
 
 
 class SkinNote(unittest.TestCase):
-    def test_ratio_points_and_clamp(self):
-        self.assertAlmostEqual(hc.skin_point_ratio(5.0), 0.37)
-        self.assertAlmostEqual(hc.skin_point_ratio(20.0), 0.50)
-        self.assertAlmostEqual(hc.skin_point_ratio(0.3), 0.37)
-        self.assertAlmostEqual(hc.skin_point_ratio(200.0), 0.50)
+    def test_point_ratio_retired(self):
+        # Shavers' point/average ratio was a borrowed factor; the measured
+        # dosimetry.SKIN_MAX_FACTOR replaces it
+        self.assertFalse(hasattr(hc, "SKIN_POINT_RATIO"))
+        self.assertFalse(hasattr(hc, "spe_skin_definition_note"))
 
-    def test_loud_on_thin_walls(self):
-        t, loud = hc.spe_skin_definition_note(2.7)
-        self.assertTrue(loud)
-        self.assertIn("×2.7", t)
-        self.assertIn("Shavers", t)
-        t, loud = hc.spe_skin_definition_note(54.0)
-        self.assertFalse(loud)
-        self.assertIn("×2.0", t)
-        t, loud = hc.spe_skin_definition_note(None)
+    def test_fallback_note_quotes_al_factor(self):
+        a = type("A", (), {"skin_max_factor": None, "kernel_wall_gcm2": 5.0,
+                           "kernel_material": "polyethylene", "spectrum": "k2021",
+                           "event": "oct1989"})()
+        t, loud = hc.spe_skin_note(a)
         self.assertTrue(loud)
         self.assertIn("body-averaged", t)
+        self.assertIn("polyethylene", t)
+        self.assertIn("×2.1", t)
+
+    def test_king_fallback(self):
+        a = type("A", (), {"skin_max_factor": None, "kernel_wall_gcm2": 5.0,
+                           "kernel_material": "aluminium", "spectrum": "king",
+                           "event": "oct1989"})()
+        t, loud = hc.spe_skin_note(a)
+        self.assertTrue(loud)
+        self.assertIn("King", t)
 
 
 class GuiWiring(unittest.TestCase):
@@ -110,11 +116,13 @@ class GuiWiring(unittest.TestCase):
         fold = d.fold_spe(sc, spec)
         self.assertAlmostEqual(a.skin_dose_gy, fold["shells"]["skin"]["D"][0])
         self.assertFalse(hasattr(gui, "_spe_organ_note"))
-        text, loud = gui._spe_skin_note(a)                # 2.7 g/cm2 Al: loud
-        self.assertTrue(loud)
+        text, loud = gui._spe_skin_note(a)        # 2.7 g/cm2 Al: measured factor
+        self.assertFalse(loud)
+        self.assertIn("most-exposed", text)
         card = str(gui._spe_score_card(a))
         self.assertNotIn("likely high", card)
-        self.assertIn("body-averaged skin", card)
+        self.assertIn("most-exposed area", card)
+        self.assertIn("body average", card)
 
 
 if __name__ == "__main__":

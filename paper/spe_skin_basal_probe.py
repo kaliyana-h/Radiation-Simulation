@@ -50,6 +50,13 @@ max(40, 2 E_thr100). Bins have the same log width as the thin set (~3.9%). The b
 is then node fold below lo, bins lo-hi, and node fold above hi. Below lo,
 primaries cannot reach the skin, so the response is small and smooth there.
 Usage: bash paper/run_spe_basal_probe_al.sh
+
+Third set ("poly", 2026-12-09). Polyethylene walls have no measured most-exposed
+factor, so dosimetry judges their skin on the body average, about 2x below the
+most-exposed value an Al wall of the same areal density gets. `--set poly` measures
+0.5/1/2/5/10/20 g/cm2 CH2 (the poly kernel grid up to 20; bare 0 is material-free and
+is the Al 0 row). Same windows rule as "al", so 10-50 ... 85-420 MeV. 3480 runs.
+Usage: bash paper/run_spe_basal_probe_poly.sh
 """
 from __future__ import annotations
 
@@ -100,12 +107,15 @@ GUI_SKY, Q_SKIN = 0.5, 1.5               # production sky fraction; mGy-Eq RBE f
 # "al" = the shipped SKIN_MAX_FACTOR aluminium walls, per-point windows (bin_window).
 AL_POINTS = [("aluminium", 0.0), ("aluminium", 2.0), ("aluminium", 5.0),
              ("aluminium", 10.0), ("aluminium", 20.0)]
-SETS = {"thin": POINTS, "al": AL_POINTS}
+POLY_POINTS = [("polyethylene", w) for w in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0)]
+SETS = {"thin": POINTS, "al": AL_POINTS, "poly": POLY_POINTS}
 BIN_RATIO = (BIN_HI / BIN_LO) ** (1.0 / N_BINS)   # one bin's width, kept in every window
 DEST = HERE / "spe_skin_basal_probe.json"
 REPORT = HERE / "spe_skin_basal_probe_report.txt"
 DEST_AL = HERE / "spe_skin_basal_probe_al.json"
 REPORT_AL = HERE / "spe_skin_basal_probe_al_report.txt"
+DEST_POLY = HERE / "spe_skin_basal_probe_poly.json"
+REPORT_POLY = HERE / "spe_skin_basal_probe_poly_report.txt"
 SMOKE_RANGE = (10.0, 40.0)
 SMOKE_HIST = 20000
 
@@ -121,7 +131,8 @@ def bin_edges(lo: float = BIN_LO, hi: float = BIN_HI, n=None) -> list:
 
 
 def bin_window(material: str, wall: float, probe_set: str = "thin") -> tuple:
-    """(lo, hi) MeV of the bin window, both production nodes. Thin set: 10-40."""
+    """(lo, hi) MeV of the bin window, both production nodes. Thin set: 10-40;
+    "al" and "poly" sets: per wall, spanning its basal range threshold."""
     if probe_set == "thin":
         return BIN_LO, BIN_HI
     t50 = basal_threshold_mev(material, wall, 0.005) if wall > 0 else 0.0

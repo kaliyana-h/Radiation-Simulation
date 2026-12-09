@@ -73,6 +73,10 @@ passes are needed. The whole sequence is paper/run_spe_material.sh:
 `adddepths` measures extra depths INSIDE an existing grid (base nodes + that depth's
 threshold nodes) and merges like a top-up; the material's "add_depths" are its
 default and run_spe_material.sh runs them (poly 0.5, 1 g/cm2).
+`adddepths --extend` measures depths ABOVE the grid the same way (default: the
+material's "extend_depths", poly 100/150/200 g/cm2 = the Al grid's deep end). Walls
+that no longer fit the 200 cm source sphere get a larger stand-off (beam_radius_cm);
+the whole sequence is paper/run_spe_poly_extend.sh (2026-12-09).
 Promote with git mv to spe_proton_kernel_depth_{poly,eva}.json; dosimetry then folds
 >=80%-family designs inside the grid on it (no amber), everything else on Al.
 """
@@ -110,6 +114,8 @@ DEST = DATA / "spe_proton_kernel_depth.json"
 AL_DEST = DEST
 SHIPPED = DATA / "spe_proton_kernel.json"
 WORLD_HALF_CM = config.BEAM_RADIUS_CM + 50.0
+WORLD_MARGIN_CM = WORLD_HALF_CM - config.BEAM_RADIUS_CM
+STANDOFF_STEP_CM = 50.0
 
 # Per-material wall kernels (2026-12-01). Same shell geometry, phantom, node grid,
 # scorers and seeds; only the wall material and the depth grid change. Each output
@@ -121,10 +127,14 @@ WORLD_HALF_CM = config.BEAM_RADIUS_CM + 50.0
 # and 1 g/cm2 on 2026-12-02: the 0-2 interval was interpolated, and nodes with
 # R(2) = 0 fell linearly to zero, so Aug-1972 skin at 1.88 g/cm2 read 2.45x the value
 # at 2.00. Kept separate from "depths" so the finished base batch still matches.
+# "extend_depths": measured ABOVE the grid (adddepths --extend). Poly 100/150/200 on
+# 2026-12-09: thicker poly walls folded on the Al kernel, so the Feb-1956 BFO stepped
+# +33% between 75 and 76 g/cm2. Those walls need a larger stand-off (beam_radius_cm).
 MATERIAL_SETUP = {
     "aluminium": {"depths": list(DEPTHS_GCM2), "dest": AL_DEST, "shipped": AL_DEST},
     "polyethylene": {"depths": [0.0, 2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 75.0],
                      "add_depths": [0.5, 1.0],
+                     "extend_depths": [100.0, 150.0, 200.0],
                      "dest": DATA / "spe_proton_kernel_depth_poly_candidate.json",
                      "shipped": DATA / "spe_proton_kernel_depth_poly.json"},
     "evasuit": {"depths": [0.0, 0.25, 0.5, 1.0, 2.0],
@@ -389,6 +399,32 @@ def spot_cm(wall_gcm2: float, material: str | None = None) -> float:
     return max(float(config.BEAM_SPOT_CM), SPOT_STEP_CM * math.ceil(need / SPOT_STEP_CM))
 
 
+def beam_radius_cm(wall_gcm2: float, material: str | None = None) -> float:
+    """Source stand-off. The production 200 cm sphere wherever it fits (every Al, suit
+    and poly <= 75 g/cm2 run is unchanged); otherwise the smallest 50 cm step with
+    R_out < R and the spot rim inside a world of half-width R + 50. The discs fire
+    parallel beams through vacuum, so the stand-off does not change what reaches the
+    shell (phi_ff depends on spot and histories only)."""
+    material = material or MATERIAL
+    r_out = shell_outer_cm(wall_gcm2, material)
+    spot = spot_cm(wall_gcm2, material)
+    R = float(config.BEAM_RADIUS_CM)
+    m = WORLD_MARGIN_CM
+    def fits(r):
+        return r_out < r and math.hypot(r, spot) < r + m
+    if fits(R):
+        return R
+    need = max(r_out, (spot * spot - m * m) / (2.0 * m))
+    R = STANDOFF_STEP_CM * math.ceil(need / STANDOFF_STEP_CM)
+    while not fits(R):
+        R += STANDOFF_STEP_CM
+    return R
+
+
+def world_half_cm(wall_gcm2: float, material: str | None = None) -> float:
+    return beam_radius_cm(wall_gcm2, material) + WORLD_MARGIN_CM
+
+
 def histories(wall_gcm2: float, hist0: int = HIST0, material: str | None = None) -> int:
     """Per-beam histories, scaled with spot area so per-run fluence ~ constant."""
     s = spot_cm(wall_gcm2, material)
@@ -415,9 +451,11 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
     spot = spot_cm(wall_gcm2, material)
     hist = histories(wall_gcm2, hist0, material)
     r_out = shell_outer_cm(wall_gcm2, material)
-    if r_out >= config.BEAM_RADIUS_CM:
+    beam_r = beam_radius_cm(wall_gcm2, material)
+    world = world_half_cm(wall_gcm2, material)
+    if r_out >= beam_r:
         raise ValueError(f"wall {wall_gcm2:g} g/cm2 reaches the source sphere")
-    if math.hypot(config.BEAM_RADIUS_CM, spot) >= WORLD_HALF_CM:
+    if math.hypot(beam_r, spot) >= world:
         raise ValueError(f"{spot:g} cm spot leaves the world")
     L = [
         "# ============================================================",
@@ -427,6 +465,8 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
          if PHANTOM != DEFAULT_PHANTOM else []) + [
         f"#   proton E={energy_mev:g} MeV  seed={seed}",
         f"#   rings{config.RINGS} x az{config.AZIMUTH} x hist{hist}  beam_spot={spot:g} cm",
+    ] + ([f"#   source stand-off {beam_r:g} cm (wall beyond the 200 cm sphere)"]
+         if beam_r != config.BEAM_RADIUS_CM else []) + [
         f"#   phi_ff={templates.phi_ff(spot, hist):.6g} /cm^2",
         "# ============================================================",
         "",
@@ -438,9 +478,9 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
         "",
         's:Ge/World/Type      = "TsBox"',
         's:Ge/World/Material  = "Vacuum"',
-        f"d:Ge/World/HLX       = {WORLD_HALF_CM:.1f} cm",
-        f"d:Ge/World/HLY       = {WORLD_HALF_CM:.1f} cm",
-        f"d:Ge/World/HLZ       = {WORLD_HALF_CM:.1f} cm",
+        f"d:Ge/World/HLX       = {world:.1f} cm",
+        f"d:Ge/World/HLY       = {world:.1f} cm",
+        f"d:Ge/World/HLZ       = {world:.1f} cm",
         'b:Ge/World/Invisible = "true"',
         "",
     ]
@@ -468,7 +508,7 @@ def build_param_file(wall_gcm2: float, energy_mev: float, seed: int, threads: in
                   f's:Sc/{sc}/OutputType = "csv"',
                   f's:Sc/{sc}/IfOutputFileAlreadyExists = "Overwrite"']
         L.append("")
-    L += [f"d:Ge/BeamRadius = {config.BEAM_RADIUS_CM:.1f} cm",
+    L += [f"d:Ge/BeamRadius = {beam_r:.1f} cm",
           f"d:So/BeamSpot   = {spot:.1f} cm", ""]
     for idx, (phi, theta) in enumerate(templates._ring_directions()):
         grp, src = templates._ring_groups(idx, phi, theta)
@@ -1039,19 +1079,25 @@ def topup_plan(K: dict, events=None, min_share: float = TOPUP_MIN_SHARE,
 
 
 def adddepths_plan(K: dict, depths, seeds: int = SEEDS, threshold: bool = True,
-                   split: int = THRESH_SPLIT) -> dict:
+                   split: int = THRESH_SPLIT, extend: bool = False) -> dict:
     """{wall: [(E, 1, seeds), ...]} measuring NEW depths with the same recipe as every
     base depth: the 31 base nodes plus that depth's CSDA threshold nodes. Union nodes
-    measured only at other depths are filled in E by topup_merge, as for any depth."""
+    measured only at other depths are filled in E by topup_merge, as for any depth.
+    extend=True: the new depths sit ABOVE the grid (a deeper end point), not inside."""
     have = {float(p["wall_gcm2"]) for p in K["H"]["points"]}
     lo, hi = min(have), max(have)
     plan = {}
     for d in sorted(float(x) for x in depths):
         if d in have:
             raise SystemExit(f"depth {d:g} g/cm2 is already in the kernel")
-        if not lo < d < hi:
+        if extend:
+            if d <= hi:
+                raise SystemExit(f"--extend depth {d:g} g/cm2 is not above the kernel "
+                                 f"grid {lo:g}-{hi:g}")
+            shell_outer_cm(d)                     # geometry must be buildable
+        elif not lo < d < hi:
             raise SystemExit(f"depth {d:g} g/cm2 outside the kernel grid {lo:g}-{hi:g}: "
-                             "a new depth must sit between measured depths")
+                             "a new depth must sit between measured depths (or --extend)")
         nodes = set(NODES_MEV)
         if threshold:
             nodes |= {e for e, _, _ in threshold_plan([d], NODES_MEV, seeds, split).get(d, [])}
@@ -1085,7 +1131,9 @@ def topup_emit(out: Path, base: Path, plan: dict, threads: int = 1,
            "new_depths": sorted(float(d) for d in new_depths),
            "spot_margin": SPOT_MARGIN, "physics": config.PHYSICS, "threads": threads,
            "points": [{"wall_gcm2": float(w), "beam_spot_cm": spot_cm(w),
-                       "histories": histories(w, hist0), "phi_ff_cm2": phi_ff(w, hist0)}
+                       "histories": histories(w, hist0), "phi_ff_cm2": phi_ff(w, hist0),
+                       **({"beam_radius_cm": beam_radius_cm(w)}
+                          if beam_radius_cm(w) != config.BEAM_RADIUS_CM else {})}
                       for w in sorted(plan)],
            "runs": []}
     for w in sorted(plan):
@@ -1425,7 +1473,9 @@ def main(argv=None) -> int:
     pa.add_argument("--base", type=Path, default=DEST)
     pa.add_argument("--out", type=Path)
     pa.add_argument("--depths", type=float, nargs="+",
-                    help="default: this material's add_depths")
+                    help="default: this material's add_depths (extend_depths with --extend)")
+    pa.add_argument("--extend", action="store_true",
+                    help="depths above the grid (a deeper end point), not inside it")
     pa.add_argument("--seeds", type=int, default=SEEDS)
     pa.add_argument("--no-threshold", action="store_true")
     pa.add_argument("--threads", type=int, default=1)
@@ -1469,16 +1519,19 @@ def main(argv=None) -> int:
         n = topup_emit(a.out, a.base, plan, a.threads)
         print(f"wrote {n} runs to {a.out}")
     elif a.cmd == "adddepths":
-        depths = a.depths or MATERIAL_SETUP[MATERIAL].get("add_depths") or []
+        key = "extend_depths" if a.extend else "add_depths"
+        depths = a.depths or MATERIAL_SETUP[MATERIAL].get(key) or []
         if not depths:
-            ap.error(f"no --depths given and {MATERIAL} has no add_depths")
+            ap.error(f"no --depths given and {MATERIAL} has no {key}")
         K = json.loads(a.base.read_text())
-        plan = adddepths_plan(K, depths, a.seeds, not a.no_threshold)
+        plan = adddepths_plan(K, depths, a.seeds, not a.no_threshold, extend=a.extend)
         for d in sorted(plan):
             es = [e for e, _, _ in plan[d]]
             print(f"  {d:6g} g/cm2  {len(es)} nodes ({len(NODES_MEV)} base + "
                   f"{len(es) - len(NODES_MEV)} threshold)  "
-                  f"({sum(n for _, _, n in plan[d])} runs)")
+                  f"({sum(n for _, _, n in plan[d])} runs)  spot {spot_cm(d):g} cm, "
+                  f"{histories(d, K['meta']['hist0'])} hist/beam, stand-off "
+                  f"{beam_radius_cm(d):g} cm")
         print(f"  total {sum(n for d in plan for _, _, n in plan[d])} runs")
         if a.dry_run:
             return 0

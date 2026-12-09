@@ -2212,26 +2212,25 @@ SPE_BFO_RBE = 1.5
 # Target-blind: Shavers' Oct-89 point/average ratios (x2.7 @5, x2.0 @20) are a
 # check only (basal 2.41 / 2.14). Rows: (wall g/cm2, factor, 1-sigma).
 #
-# Two folds. The aa47d2b rows (Al 0/2/5/10/20, listed in SKIN_MAX_NODE_FOLD) fold
-# the 31 mono production nodes. The basal-layer probe (paper/spe_skin_basal_probe.py,
-# PC run 7240229) showed that this node fold reads the basal factor 15-31% HIGH at
-# thin walls (bin/node 0.69-0.85). The log-log / linear-from-zero interpolation
-# across the range threshold is the cause; there is no basal Bragg spike. So the
-# suit and Al 0.25/0.5/1.0 rows are the probe's BIN fold: a bin-averaged response
-# over 10-40 MeV in 36 uniform bins, node fold above. The node-fold rows stay until
-# the Al bin probe (paper/run_spe_basal_probe_al.sh) measures them. Their thresholds
-# (41-149 MeV at 2-20 g/cm2) lie outside 10-40, so their bias is unmeasured.
+# Fold. Every row is the basal-layer probe's BIN fold (paper/spe_skin_basal_probe.py):
+# a bin-averaged response over a window bracketing the wall's range threshold, the
+# 31 mono production nodes outside it. The first node-fold factors (aa47d2b) read
+# the basal factor up to 15-31% HIGH where the threshold falls between nodes
+# (log-log / linear-from-zero interpolation; no basal Bragg spike). Suit and Al
+# 0.25/0.5/1.0: probe PC run 7240229 (10-40 MeV, 36 bins). Al 0/2/5/10/20: Al bin
+# probe PC run ecfe901 (paper/run_spe_basal_probe_al.sh; bin/node 1.06 @0, 0.97 @2,
+# 0.78-0.93 @5-20). Al 0 is bin too (bin/node 1.06+-0.15, i.e. no bias, wider error).
 SKIN_MAX_FACTOR = {
     "aluminium": {
-        "feb1956": ((0.0, 3.25, 0.31), (0.25, 4.27, 0.38), (0.5, 3.21, 0.27),
-                    (1.0, 2.69, 0.18), (2.0, 2.23, 0.22), (5.0, 2.03, 0.15),
-                    (10.0, 1.78, 0.14), (20.0, 1.67, 0.15)),
-        "oct1989": ((0.0, 2.77, 0.26), (0.25, 3.54, 0.31), (0.5, 2.96, 0.25),
-                    (1.0, 2.72, 0.18), (2.0, 2.43, 0.23), (5.0, 2.41, 0.18),
-                    (10.0, 2.18, 0.18), (20.0, 2.14, 0.22)),
-        "aug1972": ((0.0, 4.09, 0.39), (0.25, 6.25, 0.53), (0.5, 4.45, 0.38),
-                    (1.0, 3.58, 0.23), (2.0, 3.02, 0.30), (5.0, 2.88, 0.29),
-                    (10.0, 2.59, 0.24), (20.0, 2.39, 0.26)),
+        "feb1956": ((0.0, 3.56, 0.50), (0.25, 4.27, 0.38), (0.5, 3.21, 0.27),
+                    (1.0, 2.69, 0.18), (2.0, 2.33, 0.20), (5.0, 1.82, 0.16),
+                    (10.0, 1.70, 0.10), (20.0, 1.58, 0.09)),
+        "oct1989": ((0.0, 3.03, 0.42), (0.25, 3.54, 0.31), (0.5, 2.96, 0.25),
+                    (1.0, 2.72, 0.18), (2.0, 2.53, 0.22), (5.0, 2.10, 0.17),
+                    (10.0, 1.99, 0.13), (20.0, 1.96, 0.11)),
+        "aug1972": ((0.0, 4.49, 0.63), (0.25, 6.25, 0.53), (0.5, 4.45, 0.38),
+                    (1.0, 3.58, 0.23), (2.0, 3.12, 0.26), (5.0, 2.42, 0.20),
+                    (10.0, 2.26, 0.16), (20.0, 2.19, 0.12)),
     },
     "evasuit": {
         "feb1956": ((0.25, 3.75, 0.33),),
@@ -2239,10 +2238,9 @@ SKIN_MAX_FACTOR = {
         "aug1972": ((0.25, 5.25, 0.45),),
     },
 }
-# (material, wall) rows still from the node fold (may read high, see above)
-SKIN_MAX_NODE_FOLD = frozenset({("aluminium", 0.0), ("aluminium", 2.0),
-                                ("aluminium", 5.0), ("aluminium", 10.0),
-                                ("aluminium", 20.0)})
+# (material, wall) rows still from the node fold (may read high). Empty since the
+# Al bin probe; kept so a future node-fold-only row is flagged, not silent.
+SKIN_MAX_NODE_FOLD = frozenset()
 SKIN_MAX_SPECTRUM = "k2021"   # the spectrum the factors were transported with
 
 

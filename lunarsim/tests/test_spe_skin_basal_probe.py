@@ -218,6 +218,47 @@ class AlSet(unittest.TestCase):
         self.assertEqual(r["window_mev"], (10.0, 40.0))
 
 
+class PolySet(unittest.TestCase):
+    WINDOWS = {0.5: (10, 50), 1.0: (15, 70), 2.0: (20, 100), 5.0: (40, 170),
+               10.0: (50, 290), 20.0: (85, 420)}
+
+    def test_windows_span_threshold(self):
+        self.assertEqual([w for _m, w in bp.POLY_POINTS], sorted(self.WINDOWS))
+        for m, w in bp.POLY_POINTS:
+            self.assertEqual(m, "polyethylene")
+            lo, hi = bp.bin_window(m, w, "poly")
+            self.assertEqual((lo, hi), self.WINDOWS[w])
+            self.assertLess(lo, bp.basal_threshold_mev(m, w, 0.005))
+            self.assertGreater(hi, bp.basal_threshold_mev(m, w, 0.010))
+            # CH2 stops more per g/cm2 than Al: threshold above the same-g/cm2 Al one
+            self.assertGreater(bp.basal_threshold_mev(m, w, 0.005),
+                               bp.basal_threshold_mev("aluminium", w, 0.005))
+
+    def test_param_file_is_poly(self):
+        e = bp.point_edges("polyethylene", 5.0, "poly")
+        b = bp.build_param_file("polyethylene", 5.0, "bin", 0, 1, edges=e)
+        self.assertIn("BeamEnergySpectrumValues  = 6 39.999 40 ", b)
+        self.assertIn("G4_POLYETHYLENE", b)
+        self.assertNotIn("G4_Al", b)
+
+    def test_count(self):
+        n = sum(len(sdk.NODES_MEV) + len(bp.point_edges(m, w, "poly")) - 1
+                for m, w in bp.POLY_POINTS) * sdk.SEEDS
+        self.assertEqual(n, 3480)
+
+    def test_emit_collect_flat(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            td = Path(td)
+            bp.emit(td / "b", points=[("polyethylene", 2.0)], seeds=2, probe_set="poly")
+            man = json.loads((td / "b" / "manifest.json").read_text())
+            self.assertEqual(man["probe_set"], "poly")
+            _fake(td / "b", man, lambda v, e: 1e-9)
+            K = bp.collect(td / "b", td / "k.json")
+            r = bp.analyse(K, events=("aug1972",))["aug1972"][0]
+        self.assertEqual(r["window_mev"], (20.0, 100.0))
+        self.assertAlmostEqual(r["bin"]["avg"] / r["node"]["avg"], 1.0, places=6)
+
+
 class SpectrumSmoke(unittest.TestCase):
     def test_param_file(self):
         t = bp.smoke_param_file()
