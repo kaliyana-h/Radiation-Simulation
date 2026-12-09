@@ -73,6 +73,12 @@ FINE_LAYERS = [("epi0", 0.0, 0.0010), ("epi1", 0.0010, 0.0025), ("epi2", 0.0025,
 BASAL = ("bas0", "bas1")                 # = spe_skin_cap's 50-100 um "basal" layer
 BIN_LO, BIN_HI, N_BINS = 10.0, 40.0, 36
 SPEC_POINTS = 5                          # equally spaced, equal weights -> uniform
+# TOPAS "Continuous" is a piecewise-linear density that also ramps up from (0 MeV, 0)
+# to the first point: PC smoke 2026-12-09 put 2880/20000 = 1/7 below 10 MeV for
+# 10..40 MeV equal weights, the triangle 0-10 under weight 1 (area 5 of 35); bins
+# 15-40 held 2854 avg vs 2857 for that reading (2667 if it were a histogram). A
+# zero-weight point SPEC_EPS below lo removes the ramp; its own sliver is 1 keV wide.
+SPEC_EPS = 1e-3                          # MeV
 EVENTS = ("feb1956", "oct1989", "aug1972")
 # Wilson et al. 2006 Table 4, Aug-72 CAM skin, free space cSv/100 / 2 (their lunar rule).
 # Report-only: never fitted to.
@@ -99,13 +105,15 @@ def hi_nodes() -> list:
 
 
 def spectrum_lines(tag: str, lo: float, hi: float) -> list:
-    """Uniform-in-E TOPAS Continuous spectrum on [lo, hi] (no BeamEnergy lines)."""
-    vals = [lo + (hi - lo) * k / (SPEC_POINTS - 1) for k in range(SPEC_POINTS)]
+    """Uniform-in-E TOPAS Continuous spectrum on [lo, hi] (no BeamEnergy lines).
+    Leading (lo - SPEC_EPS, 0) point kills TOPAS's implicit ramp from 0 MeV."""
+    vals = [lo - SPEC_EPS] + [lo + (hi - lo) * k / (SPEC_POINTS - 1)
+                              for k in range(SPEC_POINTS)]
+    w = ["0"] + ["1"] * SPEC_POINTS
     return [f's:So/{tag}/BeamEnergySpectrumType    = "Continuous"',
-            f"dv:So/{tag}/BeamEnergySpectrumValues  = {SPEC_POINTS} "
-            + " ".join(f"{v:.6g}" for v in vals) + " MeV",
-            f"uv:So/{tag}/BeamEnergySpectrumWeights = {SPEC_POINTS} "
-            + " ".join(["1"] * SPEC_POINTS)]
+            f"dv:So/{tag}/BeamEnergySpectrumValues  = {len(vals)} "
+            + " ".join(f"{v:.7g}" for v in vals) + " MeV",
+            f"uv:So/{tag}/BeamEnergySpectrumWeights = {len(w)} " + " ".join(w)]
 
 
 def _to_spectrum(text: str, lo: float, hi: float) -> str:
@@ -390,17 +398,24 @@ def spectrum_check(energies: list, lo: float = SMOKE_RANGE[0],
     """Uniformity test: 6-bin chi^2 (5 dof; fail above 20.5, p~0.001), range and a
     distinct-value count (a discrete reading would give only SPEC_POINTS values)."""
     n = len(energies)
-    ok_range = n > 0 and min(energies) >= lo - 1e-6 and max(energies) <= hi + 1e-6
+    tol = 2 * SPEC_EPS
+    below = [e for e in energies if e < lo - tol]
+    above = [e for e in energies if e > hi + tol]
+    ok_range = n > 0 and not below and not above
     cnt = [0] * nb
     for e in energies:
-        k = min(nb - 1, max(0, int((e - lo) / (hi - lo) * nb)))
-        cnt[k] += 1
-    exp = n / nb if n else 1.0
+        if lo - tol <= e <= hi + tol:
+            cnt[min(nb - 1, max(0, int((e - lo) / (hi - lo) * nb)))] += 1
+    n_in = sum(cnt)
+    exp = n_in / nb if n_in else 1.0
     chi2 = sum((c - exp) ** 2 / exp for c in cnt)
     distinct = len({round(e, 4) for e in energies})
     ok = bool(n >= 1000 and ok_range and chi2 < 20.5 and distinct > 10 * SPEC_POINTS)
     return {"n": n, "counts": cnt, "chi2": chi2, "distinct": distinct,
-            "in_range": ok_range, "pass": ok}
+            "in_range": ok_range, "n_below": len(below), "n_above": len(above),
+            "mean_below": statistics.fmean(below) if below else None,
+            "min": min(energies) if n else None, "max": max(energies) if n else None,
+            "pass": ok}
 
 
 def read_smoke(run_dir: Path) -> list:
@@ -454,7 +469,9 @@ def main(argv=None) -> int:
     elif a.cmd == "spectrum-check":
         r = spectrum_check(read_smoke(a.out))
         print(f"spectrum smoke: n={r['n']} counts={r['counts']} chi2={r['chi2']:.1f} "
-              f"distinct={r['distinct']} in_range={r['in_range']} -> "
+              f"distinct={r['distinct']} range={r['min']:.4g}-{r['max']:.4g} MeV "
+              f"below={r['n_below']} (mean {r['mean_below'] or 0:.3g}) "
+              f"above={r['n_above']} -> "
               f"{'PASS' if r['pass'] else 'FAIL'}")
         return 0 if r["pass"] else 1
     elif a.cmd == "emit":

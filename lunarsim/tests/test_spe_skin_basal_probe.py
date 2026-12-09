@@ -59,9 +59,19 @@ class Bins(unittest.TestCase):
     def test_spectrum_lines(self):
         L = bp.spectrum_lines("K3", 10.0, 12.0)
         self.assertIn('"Continuous"', L[0])
-        self.assertTrue(L[1].startswith("dv:So/K3/BeamEnergySpectrumValues  = 5 10 10.5"))
+        self.assertTrue(L[1].startswith("dv:So/K3/BeamEnergySpectrumValues  = 6 9.999 10 10.5"))
         self.assertTrue(L[1].endswith("12 MeV"))
-        self.assertEqual(L[2], "uv:So/K3/BeamEnergySpectrumWeights = 5 1 1 1 1 1")
+        self.assertEqual(L[2], "uv:So/K3/BeamEnergySpectrumWeights = 6 0 1 1 1 1 1")
+
+    def test_ramp_model_of_pc_smoke(self):
+        # the failed PC smoke: TOPAS ramp from 0 under the old 5-point lines
+        rng = random.Random(7)
+        v = [10 * math.sqrt(rng.random()) if rng.random() < 1 / 7 else rng.uniform(10, 40)
+             for _ in range(20000)]
+        r = bp.spectrum_check(v)
+        self.assertFalse(r["pass"])
+        self.assertAlmostEqual(r["n_below"] / 20000, 1 / 7, delta=0.01)
+        self.assertAlmostEqual(r["mean_below"], 20 / 3, delta=0.2)
 
     def test_bin_param_file(self):
         n_ring = len(templates._ring_directions())
