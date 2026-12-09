@@ -5,9 +5,9 @@ Why. The production SPE skin dose is the mean over the whole 0-0.5 cm skin shell
 the 15 cm water sphere: a BODY-AVERAGED skin (close to JAXA's definition). NASA and
 RSA report a POINT skin dose on the most exposed surface, which Shavers et al. 2024
 put at x2.7 the body average at 5 g/cm2 and x2.0 at 20 g/cm2 for Oct-1989
-(headline_context.SKIN_POINT_RATIO = 1/2.7, 1/2.0). The GUI shows that as a
-definitional note. This harness MEASURES the ratio in our own geometry rather than
-borrowing the factor.
+(the check values below). This harness MEASURES the ratio in our own geometry rather
+than borrowing the factor; its basal ratios are shipped as dosimetry.SKIN_MAX_FACTOR
+(the GUI's most-exposed skin).
 
 What it does. Same run as paper/spe_depth_kernel.py (r15 phantom, wall shell, base
 31-node proton grid, 8 seeds, D/I/N scorers, upper-hemisphere ring sources), except
@@ -68,7 +68,7 @@ CAP_BAND = 0
 LAYERS = [("epi", 0.0, 0.005), ("basal", 0.005, 0.010), ("derm", 0.010, 0.5)]
 EVENTS = ("feb1956", "oct1989", "aug1972")
 # Shavers et al. 2024: NASA/RSA point skin / body-averaged skin, Oct-1989
-# (inverse of headline_context.SKIN_POINT_RATIO). Report-only.
+# Report-only cross-check (target-blind: never fed into SKIN_MAX_FACTOR).
 SHAVERS_POINT = {5.0: 2.7, 20.0: 2.0}
 DEST = HERE / "spe_skin_cap.json"
 REPORT = HERE / "spe_skin_cap_report.txt"
@@ -79,13 +79,18 @@ def skin_shell() -> tuple:
     return r_in, r_out
 
 
-def subvolumes() -> list:
-    """[(name, r_in, r_out, th_lo, th_hi)] tiling the skin shell."""
+def subvolumes(layers=None) -> list:
+    """[(name, r_in, r_out, th_lo, th_hi)] tiling the skin shell (LAYERS by default;
+    paper/spe_skin_basal_probe.py passes a finer radial split)."""
+    layers = LAYERS if layers is None else layers
     r_in, r_out = skin_shell()
     R = config.PHANTOM_R_CM
-    assert abs(r_out - R) < 1e-9 and abs(LAYERS[-1][2] - (r_out - r_in)) < 1e-9
+    assert abs(r_out - R) < 1e-9 and abs(layers[-1][2] - (r_out - r_in)) < 1e-9
+    assert abs(layers[0][1]) < 1e-12
+    for (_, _, b), (_, a, _) in zip(layers, layers[1:]):
+        assert abs(a - b) < 1e-12, "layers must tile the skin shell"
     out = []
-    for ln, d_in, d_out in LAYERS:
+    for ln, d_in, d_out in layers:
         for k, (a, b) in enumerate(ZENITH_BANDS):
             out.append((f"skin_{ln}_z{k}", R - d_out, R - d_in, a, b))
     return out
@@ -102,7 +107,7 @@ def run_name(material: str, wall: float, node: int, seed: int) -> str:
 
 
 def build_param_file(material: str, wall: float, energy_mev: float, seed: int,
-                     threads: int = 1) -> str:
+                     threads: int = 1, layers=None) -> str:
     """spe_depth_kernel's run with the skin shell replaced by the sub-volume grid."""
     sdk.set_material(material)
     sdk.set_phantom("r15")
@@ -114,7 +119,7 @@ def build_param_file(material: str, wall: float, energy_mev: float, seed: int,
         sdk.SHELLS = keep
         sdk.set_material("aluminium")
     L = ["", "# --- skin shell replaced by sky-facing sub-volumes (paper/spe_skin_cap.py)"]
-    for name, r_in, r_out, a, b in subvolumes():
+    for name, r_in, r_out, a, b in subvolumes(layers):
         comp = "Shell_" + name
         L += [f's:Ge/{comp}/Type     = "TsSphere"',
               f's:Ge/{comp}/Parent   = "World"',
@@ -162,9 +167,9 @@ def emit(out: Path, points=None, nodes=None, seeds: int = sdk.SEEDS,
     return len(man["runs"])
 
 
-def volumes() -> list:
+def volumes(layers=None) -> list:
     """Every scored volume name: the sub-volumes plus the untouched shells."""
-    return [v[0] for v in subvolumes()] + [s[0] for s in config.SHELLS if s[0] != "skin"]
+    return [v[0] for v in subvolumes(layers)] + [s[0] for s in config.SHELLS if s[0] != "skin"]
 
 
 def collect(out: Path, dest: Path = DEST) -> dict:
