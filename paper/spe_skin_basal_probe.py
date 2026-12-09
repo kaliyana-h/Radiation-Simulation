@@ -322,7 +322,10 @@ def basal_threshold_mev(material: str, wall: float, depth_water_cm: float) -> fl
 
 def shipped_basal(material: str, wall: float, ev: str):
     from lunarsim import dosimetry
-    f = dosimetry.skin_max_factor(wall, ev, material=material)
+    fn = getattr(dosimetry, "skin_max_factor", None)   # absent before the basal commit
+    if fn is None:
+        return None
+    f = fn(wall, ev, material=material)
     return f["factor"] if f else None
 
 
