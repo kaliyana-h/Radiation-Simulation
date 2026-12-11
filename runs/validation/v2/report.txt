@@ -1,0 +1,49 @@
+VALIDATION SUITE  runs/validation/v2
+stamp: git=d7794bb8 lis_form=rigidity cal=0.9493345471984778 date=2026-12-10T06:31Z source=production seed_offset=1000 kernels=20
+baselines: memory (dated per row)
+BENCH      QUANTITY                                                            TOOL                   REF                  COMPARE             VERDICT     BASELINE            DRIFT                
+---------  ------------------------------------------------------------------  ---------------------  -------------------  ------------------  ----------  ------------------  ---------------------
+kernel     E @19 g/cm2 Al (gate side)                                          176.4 mSv/yr           -                                        info        176.5 (2026-12-08)  same -0.07%          
+kernel     D @50 vs OLTARIS (54) TOTAL                                         0.2509 mGy/d           0.296                0.848x  [0.8-1.25]  PASS                                                 
+kernel     Q-bar @50 (organ-effective) vs OLTARIS                              1.811                  2.16                 0.838x  [0.8-1.25]  PASS                                                 
+kernel     Q-bar @50 skin shell                                                2.02                   -                                        info                                                 
+kernel     Q-bar @50 sphere volume mean                                        1.875                  -                                        info                                                 
+spe        Feb-1956 BFO (RBE 1.5 x D, 3-6 cm), 200 mm Al dome                  39.18 mGy-Eq           -                                        info        39.2 (2026-12-08)   same -0.06%          
+spe        Feb-1956 effective (NASA Q), 200 mm Al dome                         45.3 mSv               -                                        info        45.3 (2026-12-08)   same +0.00%          
+spe        Feb-1956 skin, 200 mm Al dome                                       55.4 mSv               -                                        info                                                 
+phi_field  free-field p flux 400/1100                                          3.569 x                -                                        info                                                 
+crater     water-point <Q> @0 g/cm2 Al vs arXiv 2511.09040 model (deep space)  4.998                  5.6                  0.893x  [0.8-1.25]  PASS        5.01 (2026-10-16)   same -0.23%          
+crater     water-point <Q> @20 g/cm2 Al vs TGO @20 g/cm2                       2.553                  3.49 +-0.26          0.732x  z -3.6      KNOWN-FAIL  2.55 (2026-10-16)   same +0.13%          
+oltaris54  D (skin) phi400 vs OLTARIS TOTAL                                    0.2488 +-1.1% mGy/d    0.296                0.841x  [0.8-1.25]  PASS        0.25 (2026-12-02)   stable -0.5% (z -0.1)
+oltaris54  Q-bar phi400 vs OLTARIS                                             2.302 +-1.4%           2.16                 1.066x  [0.8-1.25]  PASS        2.29 (2026-12-02)   stable +0.5% (z +0.2)
+phi54      E (skin) phi400                                                     209.1 +-1.4% mSv/yr    -                                        info        207.9 (2026-11-17)  stable +0.6% (z +0.2)
+phi54      E (skin) phi650                                                     160.7 +-3.0% mSv/yr    -                                        info        159.6 (2026-11-17)  stable +0.7% (z +0.2)
+phi54      E (skin) phi1100                                                    107.3 +-1.4% mSv/yr    -                                        info        107.7 (2026-11-17)  stable -0.4% (z -0.1)
+phi54      solar-min:max swing E400/E1100                                      1.949 +-2.0% x         2.26                 0.863x  [0.841-1]   PASS        1.93 (2026-11-17)   stable +1.0% (z +0.4)
+xcheck     Q-bar kernel sphere vs flood phantom                                1.875                  1.85555 +-0.125021   1.011x  z +0.2      PASS                                                 
+xcheck     Q-bar kernel skin shell vs flood skin lining                        2.02                   2.30247 +-0.0326835  0.877x  z -8.6      KNOWN-FAIL                                           
+lnd        Si charged dose vs LND (bare3m, 300 um)                             8.489 +-2.3% uGy/h Si  10.2 +-1.1           0.832x  z -1.5      PASS        8.48 (2026-11-26)   stable +0.1% (z +0.0)
+lnd        Si charged <Q> vs LND                                               3.741 +-4.0%           4.3 +-0.7            0.870x  z -0.8      PASS        3.8 (2026-11-26)    stable -1.5% (z -0.3)
+lnd        Si neutral (reported, NOT gated)                                    0.1997 uGy/h Si        -                                        info                                                 
+buried     skin E, 55.6 g/cm2 overhead                                         142.6 +-1.2% mSv/yr    -                                        info        145.7 (2026-11-26)  stable -2.1% (z -0.9)
+buried     skin E, 150 g/cm2 overhead                                          102.5 +-1.3% mSv/yr    -                                        info        108.9 (2026-11-26)  DRIFT -5.9% (z -2.5) 
+buried     skin E, 500 g/cm2 overhead                                          21.66 +-2.9% mSv/yr    -                                        info        22.4 (2026-11-26)   stable -3.3% (z -0.9)
+buried     skin attenuation length 55.6->500                                   235.9 +-1.6% g/cm2     -                                        info        237.3 (2026-11-26)  stable -0.6% (z -0.3)
+
+notes:
+  spe/Feb-1956 BFO (RBE 1.5 x D, 3-6 cm), 200 mm Al dome: fold; MC+spectrum +-21%
+  phi_field/free-field p flux 400/1100: source wiring; expected ABOVE the shielded band
+  crater/water-point <Q> @0 g/cm2 Al vs arXiv 2511.09040 model (deep space): runs/let_perelem
+  crater/water-point <Q> @20 g/cm2 Al vs TGO @20 g/cm2: runs/let_perelem
+  phi54/solar-min:max swing E400/E1100: free-space 1.9-2.26x is an UPPER bound for the 2pi sky
+  xcheck/Q-bar kernel sphere vs flood phantom: kernel @50 (top anchor) vs flood 54 g/cm2 R300, phi400
+  xcheck/Q-bar kernel skin shell vs flood skin lining: kernel @50 (top anchor) vs flood 54 g/cm2 R300, phi400
+  lnd/Si neutral (reported, NOT gated): LND 3.1 is platform/lander-dominated
+
+KNOWN (documented, explained offsets; watch DRIFT):
+  lnd.si_charged: documented low systematic, 4-run pooled 0.84x (2026-12-07; also 0.88x OLTARIS at depth)
+  crater.q20: documented mild deep <Q> undershoot (cross-code/geometry)
+  phi54.D400: documented ~0.85-0.89x OLTARIS absorbed
+  xcheck.q_skin: kernel world has no regolith (no lunar albedo); flood lining H/He Q is higher, neutron-lineage share of H 0.58 (qbar_breakdown v1, 2026-12-07: 0.878x at 50)
+
+summary: KNOWN-FAIL 2, PASS 9, info 15; drift/changed 1
