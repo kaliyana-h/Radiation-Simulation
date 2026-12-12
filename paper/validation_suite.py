@@ -104,6 +104,23 @@ BURIED_BASELINE = {              # 2026-11-26 buried_depth_series, skin E mSv/yr
     25.0: 162.7, 55.6: 145.7, 100.0: 128.1, 150.0: 108.9,
     193.7: 91.7, 300.0: 60.0, 500.0: 22.4}
 BURIED_BASELINE_REL = 0.02
+# 3-seed pool (seeds 0/1000/2000, 2026-11-26 / 12-10 / 12-11): mean and seed-to-seed
+# sd (quoted single-run errors understate the scatter ~2-3x; seed 0 at 150 is a
+# +4% high draw). Supersedes the seed-0 value where present; band = max(sd, 2%).
+BURIED_SEEDS = {
+    55.6: (145.7, 142.6, 145.5),
+    150.0: (108.9, 102.5, 101.4),
+    500.0: (22.4, 21.66, 22.73)}
+
+
+def _buried_ref(g: float):
+    """(value, rel, label) for depth g: 3-seed mean+sd if pooled, else seed 0."""
+    if g in BURIED_SEEDS:
+        v = BURIED_SEEDS[g]
+        m = sum(v) / len(v)
+        sd = math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1))
+        return m, max(sd / m, BURIED_BASELINE_REL), f"{len(v)}-seed mean"
+    return BURIED_BASELINE[g], BURIED_BASELINE_REL, "buried_depth_series seed 0"
 BURIED_DEFAULT = (55.6, 150.0, 500.0)
 
 # Verdicts on an offset that is documented and explained (memory notes): reported
@@ -346,14 +363,15 @@ def buried_baselines(depths) -> dict:
     b = {}
     for g in depths:
         if g in BURIED_BASELINE:
-            b[f"buried.skin{g:g}"] = (BURIED_BASELINE[g], BURIED_BASELINE_REL,
-                                      "2026-11-26", "buried_depth_series seed 0")
+            v, r, lab = _buried_ref(g)
+            b[f"buried.skin{g:g}"] = (v, r, "2026-12-11" if g in BURIED_SEEDS
+                                      else "2026-11-26", lab)
     ds = sorted(depths)
     if len(ds) >= 2 and ds[0] in BURIED_BASELINE and ds[-1] in BURIED_BASELINE:
-        lam, _ = _atten(ds[0], BURIED_BASELINE[ds[0]], 0, ds[-1], BURIED_BASELINE[ds[-1]], 0)
-        rel = math.sqrt(2) * BURIED_BASELINE_REL / math.log(
-            BURIED_BASELINE[ds[0]] / BURIED_BASELINE[ds[-1]])
-        b[f"buried.lambda{ds[0]:g}_{ds[-1]:g}"] = (lam, rel, "2026-11-26", "derived")
+        (v1, r1, _), (v2, r2, _) = _buried_ref(ds[0]), _buried_ref(ds[-1])
+        lam, _ = _atten(ds[0], v1, 0, ds[-1], v2, 0)
+        rel = math.hypot(r1, r2) / math.log(v1 / v2)
+        b[f"buried.lambda{ds[0]:g}_{ds[-1]:g}"] = (lam, rel, "2026-12-11", "derived")
     return b
 
 

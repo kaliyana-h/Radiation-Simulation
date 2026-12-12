@@ -90,14 +90,15 @@ class Rows(unittest.TestCase):
         self.assertEqual(rows["lnd.si_neutral"].verdict, "info")
 
     def test_buried_rows_and_baseline_lambda(self):
-        raws = {g: {"skin_msv": V.BURIED_BASELINE[g], "skin_eq_rel": 0.02}
+        raws = {g: {"skin_msv": V._buried_ref(g)[0], "skin_eq_rel": 0.02}
                 for g in (55.6, 150.0, 500.0)}
         rows = V.rows_buried(raws)
         base = V.buried_baselines(list(raws))
         lam = next(r for r in rows if r.key.startswith("buried.lambda"))
         self.assertIn(lam.key, base)
         self.assertAlmostEqual(lam.value, base[lam.key][0])
-        self.assertAlmostEqual(lam.value, (500 - 55.6) / math.log(145.7 / 22.4))
+        self.assertAlmostEqual(lam.value, (500 - 55.6) / math.log(
+            V._buried_ref(55.6)[0] / V._buried_ref(500.0)[0]))
         for r in rows:
             self.assertTrue(V.finish(r, base).drift.startswith("stable"))
 
@@ -194,6 +195,16 @@ class RunResume(unittest.TestCase):
         self.assertEqual([s.name for s in V.steps(ns)], ["kernel", "spe", "phi_field"])
         ns.fast, ns.only = False, ["buried"]
         self.assertEqual([s.name for s in V.steps(ns)], ["buried_55.6", "buried_500"])
+
+
+class BuriedPool(unittest.TestCase):
+    def test_pooled_mean_and_seed_band(self):
+        m, rel, lab = V._buried_ref(150.0)
+        self.assertAlmostEqual(m, (108.9 + 102.5 + 101.4) / 3)
+        self.assertGreater(rel, 0.035)          # seed sd ~3.9%, not the 2% floor
+        self.assertIn("seed mean", lab)
+        # unpooled depth keeps the seed-0 value with the 2% band
+        self.assertEqual(V._buried_ref(100.0), (128.1, 0.02, "buried_depth_series seed 0"))
 
 
 if __name__ == "__main__":
