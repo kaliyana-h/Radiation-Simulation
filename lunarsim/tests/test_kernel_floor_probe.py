@@ -1,0 +1,204 @@
+"""paper/kernel_floor_probe: floor geometry, production closure, emit layout,
+collect from fake CSVs, lift/variant kernel builder, fold and compare."""
+import io
+import json
+import math
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+from lunarsim.kernel_gen import config, generate, templates  # noqa: E402
+from paper import kernel_floor_probe as P  # noqa: E402
+
+SHIPPED = json.loads(P.SHIPPED.read_text())
+ORGANS = [o for o, _ in config.organs_from_reference()]
+
+
+def _point(K, depth):
+    return next(p for p in K["points"] if float(p["wall_gcm2"]) == depth)
+
+
+def _arm_from_ship(depths, scale=1.0, species=P.SPECIES):
+    """collect_arm-shaped data: shipped base-node R x scale (1% Rsem)."""
+    got = P.ship_as_arm(SHIPPED, depths)
+    for d in got:
+        for s in species:
+            for o in ORGANS:
+                for q in ("D", "I"):
+                    got[d][s]["R"][o][q] = [v * scale for v in got[d][s]["R"][o][q]]
+                    got[d][s]["Rsem"][o][q] = [0.01 * v for v in got[d][s]["R"][o][q]]
+    return got
+
+
+class Geometry(unittest.TestCase):
+    def test_nofloor_is_production_byte_for_byte(self):
+        for d, s, j in ((0.0, "H", 0), (2.025, "He", 4), (20.0, "H", 6)):
+            prod = templates.build_param_file("aluminium", d, s, j, 3, 1, "perelement",
+                                              "shell", beam_spot_cm=45, histories=17,
+                                              skin_mode="phantom")
+            self.assertEqual(P.build_run(d, s, j, 3, 45.0, None), prod)
+
+    def test_floor_block_world_and_standoff(self):
+        for spot in P.SPOTS:
+            txt = P.build_run(10.0, "H", 2, 1, spot, P.FLOOR_CM)
+            w = P.world_half_cm(spot, P.FLOOR_CM)
+            r = P.beam_radius_cm(spot, P.FLOOR_CM)
+            self.assertEqual(txt.count("d:Ge/World/HLX"), 1)
+            self.assertIn(f"d:Ge/World/HLZ       = {w:.1f} cm", txt)
+            self.assertIn(f"d:Ge/BeamRadius = {r:.1f} cm", txt)
+            for i in (1, 2, 3):
+                self.assertIn(f's:Ge/FloorL{i}/Parent   = "World"', txt)
+            self.assertIn("d:Ge/FloorL1/TransZ   = -41.00 cm", txt)   # 30 + 11
+            self.assertIn("d:Ge/FloorL3/TransZ   = -215.50 cm", txt)  # 30 + 185.5
+            self.assertIn(f"hist{P.histories(spot)}", txt)
+            # every source disc's lowest point stays above the floor top
+            th = math.radians(P._max_zenith_deg())
+            low = r * math.cos(th) - spot * math.sin(th)
+            self.assertGreaterEqual(low, -P.FLOOR_CM + P.DISC_MARGIN_CM - 1e-9)
+            # world holds floor (bottom and lateral) and the source discs
+            self.assertGreaterEqual(w, P.FLOOR_CM + 300.0)
+            self.assertGreaterEqual(w, P.FLOOR_HL_CM)
+            self.assertGreaterEqual(w, r + spot)
+
+    def test_mare_material_matches_environment_file(self):
+        env = (_REPO / "lunar_environment.txt").read_text()
+        self.assertIn(P.MARE_FRACTIONS, env)
+        self.assertIn(P.MARE_COMPONENTS, env)
+
+    def test_floor_must_clear_the_shell(self):
+        with self.assertRaises(ValueError):
+            P.build_run(20.0, "H", 0, 1, 45.0, 20.0)     # R_out 22.4 cm
+
+    def test_phi_ff_scales_with_hist_exp(self):
+        self.assertAlmostEqual(P.phi_ff(90.0, 2.0), P.phi_ff(45.0, 2.0), delta=1e-9)
+        self.assertEqual(P.histories(180.0), 68)
+
+
+class Emit(unittest.TestCase):
+    def test_counts_order_and_manifests(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            with redirect_stdout(io.StringIO()):
+                n = P.emit(out, anchors=(0.0, 2.025), spots=(90.0, 45.0), seeds=2)
+            per_arm = 2 * 2 * (P._nodes("H") + P._nodes("He"))
+            self.assertEqual(set(n.values()), {per_arm})
+            probe = json.loads((out / "probe.json").read_text())
+            self.assertEqual(probe["arms"], ["nofloor_s45", "nofloor_s90",
+                                             "floor_s45", "floor_s90"])
+            top = (out / "run_all.sh").read_text()
+            self.assertLess(top.index("/nofloor_s90/"), top.index("/floor_s45/"))
+            m = json.loads((out / "floor_s90" / "manifest.json").read_text())
+            self.assertEqual(m["floor_cm"], P.FLOOR_CM)
+            self.assertEqual(m["histories"], 34)
+            self.assertIn("floor_s90/runs", (out / "pilot.sh").read_text())
+            self.assertIn("aluminium_w2.025_He_n6_s1", (out / "pilot.sh").read_text())
+            self.assertIn('[ -s "$r/', (out / "floor_s45" / "run_all.sh").read_text())
+
+    def test_rejects_floor_inside_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                P.emit(Path(d), anchors=(20.0,), spots=(45.0,), seeds=1, floor_cm=20.0)
+
+
+class Collect(unittest.TestCase):
+    def test_collect_arm_reads_fake_csvs_and_flags_incomplete(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            with redirect_stdout(io.StringIO()):
+                P.emit(out, anchors=(0.0,), spots=(45.0,), seeds=2)
+            arm = out / "floor_s45"
+            self.assertIsNone(P.collect_arm(arm))
+            m = json.loads((arm / "manifest.json").read_text())
+            for r in m["runs"]:
+                v = 1e-9 * (1 + r["node"]) * (1.0 if r["seed"] == 1 else 1.2)
+                for o in ORGANS:
+                    for f in templates.scorer_csv_names(o):
+                        (arm / "runs" / r["name"] / f"{f}.csv").write_text(
+                            f"# fake\n0, 0, {v}\n")
+            got = P.collect_arm(arm)
+            r0 = got[0.0]["H"]["R"][ORGANS[0]]["D"]
+            self.assertAlmostEqual(r0[2], 3e-9 * 1.1 / m["phi_ff_cm2"], delta=1e-20)
+            self.assertGreater(got[0.0]["He"]["Rsem"][ORGANS[0]]["I"][0], 0.0)
+            res = P.collect(out)
+            self.assertIn(0.0, res["floor"][45.0])
+            self.assertTrue(any("nofloor_s45" in x for x in res["incomplete"]))
+
+
+class Lift(unittest.TestCase):
+    def test_unit_lift_is_identity(self):
+        a = _arm_from_ship([10.0])
+        K = P.lifted_kernel(SHIPPED, a, a, heavies=True)
+        self.assertEqual(_point(K, 10.0)["species"]["Fe"]["R"],
+                         _point(SHIPPED, 10.0)["species"]["Fe"]["R"])
+        for s in P.SPECIES:
+            for x, y in zip(_point(K, 10.0)["species"][s]["R"]["skin"]["I"],
+                            _point(SHIPPED, 10.0)["species"][s]["R"]["skin"]["I"]):
+                self.assertAlmostEqual(x, y, delta=1e-12 * abs(y) + 1e-30)
+
+    def test_lift_scales_hhe_incl_tail_and_brackets_heavies(self):
+        num, den = _arm_from_ship([2.025], 1.2), _arm_from_ship([2.025])
+        lo = P.lifted_kernel(SHIPPED, num, den, heavies=False)
+        hi = P.lifted_kernel(SHIPPED, num, den, heavies=True)
+        ship = _point(SHIPPED, 2.025)["species"]
+        for s in P.SPECIES:
+            got = _point(lo, 2.025)["species"][s]["R"]["deep"]["D"]
+            self.assertEqual(len(got), len(ship[s]["R"]["deep"]["D"]))   # tail kept
+            for x, y in zip(got, ship[s]["R"]["deep"]["D"]):
+                self.assertAlmostEqual(x, 1.2 * y, delta=1e-9 * abs(y) + 1e-30)
+        self.assertEqual(_point(lo, 2.025)["species"]["Fe"]["R"], ship["Fe"]["R"])
+        fe_hi = _point(hi, 2.025)["species"]["Fe"]["R"]["skin"]["I"]
+        self.assertTrue(all(h >= s0 for h, s0 in zip(fe_hi, ship["Fe"]["R"]["skin"]["I"])))
+        self.assertGreater(sum(fe_hi), sum(ship["Fe"]["R"]["skin"]["I"]))
+        # other depths untouched
+        self.assertEqual(_point(hi, 50.0)["species"]["H"]["R"], _point(SHIPPED, 50.0)
+                         ["species"]["H"]["R"])
+        self.assertIsNot(lo, SHIPPED)
+
+    def test_interp_loge_clamps(self):
+        self.assertEqual(P._interp_loge(1.0, [10.0, 100.0], [1.0, 2.0]), 1.0)
+        self.assertEqual(P._interp_loge(1e4, [10.0, 100.0], [1.0, 2.0]), 2.0)
+        self.assertAlmostEqual(P._interp_loge(10 ** 1.5, [10.0, 100.0], [1.0, 2.0]), 1.5)
+
+
+class FoldCompare(unittest.TestCase):
+    def test_fold_unit_lift_closes_and_hhe_lift_shows(self):
+        ship = P.fold(None, [2.025])[2.025]
+        a = _arm_from_ship([2.025])
+        same = P.fold(P.lifted_kernel(SHIPPED, a, a, False), [2.025])[2.025]
+        self.assertAlmostEqual(same["E"] / ship["E"], 1.0, places=9)
+        up = P.fold(P.lifted_kernel(SHIPPED, _arm_from_ship([2.025], 1.1), a, False),
+                    [2.025])[2.025]
+        self.assertAlmostEqual(up["E_H"] / ship["E_H"], 1.1, places=6)
+        self.assertGreater(up["E"] / ship["E"], 1.0)
+        self.assertLess(up["E"] / ship["E"], 1.1)            # heavies unlifted in lo
+
+    def test_compare_on_fake_collect(self):
+        depths = [0.0, 2.025, 10.0, 20.0]
+        fake = {"probe": {"anchors": depths, "spots": [45.0, 180.0], "floor_cm": 30.0},
+                "nofloor": {45.0: _arm_from_ship(depths), 180.0: _arm_from_ship(depths)},
+                "floor": {45.0: _arm_from_ship(depths, 1.05),
+                          180.0: _arm_from_ship(depths, 1.08)},
+                "incomplete": []}
+        with mock.patch.object(P, "collect", return_value=fake):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                r = P.compare(Path("unused"))
+        txt = buf.getvalue()
+        self.assertIn("closure", txt)
+        self.assertIn("GATE_STEP", txt)
+        self.assertIn("CANDIDATE", txt)
+        lo, hi = r["rows"][180.0]
+        for d in depths:
+            self.assertGreater(lo[d]["E"], r["shipped"][d]["E"])
+            self.assertGreaterEqual(hi[d]["E"], lo[d]["E"])
+
+
+if __name__ == "__main__":
+    unittest.main()
