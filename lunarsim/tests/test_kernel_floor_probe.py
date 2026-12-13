@@ -99,6 +99,9 @@ class Emit(unittest.TestCase):
             self.assertEqual(m["histories"], 34)
             self.assertIn("floor_s90/runs", (out / "pilot.sh").read_text())
             self.assertIn("aluminium_w2.025_He_n6_s1", (out / "pilot.sh").read_text())
+            pilot = (out / "pilot.sh").read_text()
+            self.assertIn("export here", pilot)
+            self.assertIn('>> "$here/pilot_times.txt"', pilot)
             self.assertIn('[ -s "$r/', (out / "floor_s45" / "run_all.sh").read_text())
 
     def test_rejects_floor_inside_shell(self):
@@ -194,10 +197,27 @@ class FoldCompare(unittest.TestCase):
         self.assertIn("closure", txt)
         self.assertIn("GATE_STEP", txt)
         self.assertIn("CANDIDATE", txt)
+        self.assertIn("s=45 cm:", txt)                       # closure at every spot
+        self.assertIn("s=180 cm:", txt)
+        self.assertIn("node-by-node lift", txt)
+        self.assertIn("cosine-emitter", txt)
+        self.assertNotIn("s^2/(h^2+s^2)", txt)
         lo, hi = r["rows"][180.0]
         for d in depths:
             self.assertGreater(lo[d]["E"], r["shipped"][d]["E"])
             self.assertGreaterEqual(hi[d]["E"], lo[d]["E"])
+
+
+    def test_cosine_share_and_node_lifts(self):
+        self.assertAlmostEqual(P.cosine_share(30.0, 0.0), 0.0)
+        self.assertAlmostEqual(P.cosine_share(30.0, 40.0), 0.4)     # 3-4-5
+        self.assertAlmostEqual(P.cosine_share(30.0, 180.0), 1 - 30 / 182.48288, places=6)
+        a = _arm_from_ship([2.025])[2.025]["H"]
+        b = _arm_from_ship([2.025], 1.3)[2.025]["H"]
+        L = P.node_lifts(b, a)
+        self.assertEqual(len(L), len(a["R"]["skin"]["I"]))
+        for x, _ in L:
+            self.assertAlmostEqual(x, 1.3, places=9)
 
 
 if __name__ == "__main__":

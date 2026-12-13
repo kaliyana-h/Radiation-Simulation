@@ -23,9 +23,13 @@ H/He-led; heavies are bracketed in the fold, see below). Anchors 0 / 2.025 / 10 
 
 Albedo comes from the whole lit ground plane, and the kernel lights only a disc of
 radius `spot` around each beam axis. So the floor arm runs at several spots
-(45 / 90 / 180 cm). For a uniformly lit plane a height h below, the share of the
-infinite-plane albedo seen from a disc of radius s is ~ s^2/(h^2+s^2), which is why
-the floor sits close: at h = 30 cm that is 0.69 / 0.90 / 0.97. (The infinite-plane
+(45 / 90 / 180 cm). How fast the albedo converges with s depends on how the
+ground emits. For a cosine (Lambertian) emitter the share of the infinite-plane
+SCALAR flux at height h seen from a disc of radius s is 1 - h/sqrt(h^2+s^2):
+0.45 / 0.68 / 0.84 at h = 30 cm. For an isotropic emitter the flux diverges
+logarithmically and never converges. (The earlier s^2/(h^2+s^2) here was a flat
+plate's irradiance, wrong for a sphere.) The floor sits close to keep s/h large.
+(The infinite-plane
 albedo does not depend on h. The phantom shadows the ground beneath it more at
 small h, so this choice errs LOW.) The no-floor arm runs at every spot too
 (cheap: vacuum), so each lift is floor/no-floor at the SAME spot and histories.
@@ -40,8 +44,8 @@ compare folds the measured lift into the SHIPPED kernel (lift x shipped R, node 
 node; the >6 GeV/n tail nodes take the top node's lift) at the probed anchors:
   lo = H/He lifted only (heavies untouched)                -> LOWER bracket
   hi = also heavies, at He's albedo per nucleon x A          -> UPPER bracket
-It also prints the extrapolation to an infinite spot (s^2/(h^2+s^2) model,
-diagnostic only) and what GATE_STEP would become at 19 g/cm2.
+It also prints the closure of every no-floor spot, a node-by-node lift table,
+the cosine-emitter extrapolation to an infinite spot (diagnostic only) and what GATE_STEP would become at 19 g/cm2.
 
 TARGET-BLIND / CANDIDATE: no CAL, no flood change, nothing promoted. The shipped
 kernel file is only read. Whether a floor correction enters production is the
@@ -268,6 +272,7 @@ def _write_pilot(out: Path, spot: float, depth: float) -> None:
         ': "${TOPAS_G4_DATA_DIR:?set TOPAS_G4_DATA_DIR to your G4Data dir}"\n'
         'export TOPAS=${TOPAS:-$HOME/topas/bin/topas}\n'
         'here="$(cd "$(dirname "$0")" && pwd)"\n'
+        "export here  # read inside the xargs bash -c below\n"
         ': > "$here/pilot_times.txt"\n'
         f'cd "$here/{arm}/runs"\n'
         f'printf "%s\\n" {" ".join(names)} | xargs -P "${{NPROC:-$(nproc)}}" -I{{}} '
@@ -504,6 +509,44 @@ def ship_as_arm(K: dict, depths) -> dict:
     return got
 
 
+def cosine_share(h: float, s: float) -> float:
+    """Share of an infinite cosine-emitting plane's scalar flux at height h that
+    comes from a disc of radius s directly below."""
+    return 1.0 - h / math.sqrt(h * h + s * s)
+
+
+def node_lifts(num: dict, den: dict) -> list:
+    """[(L, sL)] per base node: wT-weighted dose-equivalent floor/no-floor ratio."""
+    organs = config.organs_from_reference()
+    out = []
+    for j in range(len(num["R"][organs[0][0]]["I"])):
+        a = sum(w * num["R"][o]["I"][j] for o, w in organs)
+        b = sum(w * den["R"][o]["I"][j] for o, w in organs)
+        sa = math.sqrt(sum((w * num["Rsem"][o]["I"][j]) ** 2 for o, w in organs))
+        sb = math.sqrt(sum((w * den["Rsem"][o]["I"][j]) ** 2 for o, w in organs))
+        out.append(_ratio(a, b, sa, sb))
+    return out
+
+
+def node_table(res: dict, spots, anchors) -> None:
+    print("\nnode-by-node lift, wT-weighted H (floor / no-floor, same spot); "
+          "'*' = >2 sigma from that row's mean. Tail nodes (>6 GeV/n) inherit the last one.")
+    for ad in anchors:
+        print(f"  {ad:g} g/cm2")
+        for sp in SPECIES:
+            for s in spots:
+                L = node_lifts(res["floor"][s][ad][sp], res["nofloor"][s][ad][sp])
+                good = [(x, e) for x, e in L if e > 0]
+                if good:
+                    wsum = sum(1 / e ** 2 for _, e in good)
+                    m = sum(x / e ** 2 for x, e in good) / wsum
+                else:
+                    m = 1.0
+                cells = " ".join(f"{x:5.2f}{'*' if e > 0 and abs(x - m) > 2 * e else ' '}"
+                                 f"({e:.2f})" for x, e in L)
+                print(f"    {sp:2} s={s:<4g} mean {m:5.3f} | {cells}")
+
+
 def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
     from lunarsim import headline_context as HC
     res = collect(out)
@@ -519,12 +562,13 @@ def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
 
     nf = res["nofloor"]
     if nf:
-        s0 = min(nf)
-        cl = fold(lifted_kernel(K, nf[s0], ship_as_arm(K, anchors), False), anchors, phi)
-        print(f"\nclosure: no-floor {s0:g} cm arm vs shipped kernel (expect ~1 at 45 cm)")
-        for ad in anchors:
-            print(f"  {ad:6g} g/cm2: E {cl[ad]['E']:.1f} vs {ship[ad]['E']:.1f} "
-                  f"= {cl[ad]['E'] / ship[ad]['E']:.3f} +- {cl[ad]['sem'] / ship[ad]['E']:.3f}")
+        print("\nclosure: no-floor arm at each spot vs shipped kernel (expect ~1; the "
+              "spread at 90/180 cm calibrates their noise)")
+        for s0 in sorted(nf):
+            cl = fold(lifted_kernel(K, nf[s0], ship_as_arm(K, anchors), False), anchors, phi)
+            print(f"  s={s0:g} cm: " + "  ".join(
+                f"{ad:g}: {cl[ad]['E'] / ship[ad]['E']:.3f}+-{cl[ad]['sem'] / ship[ad]['E']:.3f}"
+                for ad in anchors))
 
     spots = [s for s in sorted(res["floor"]) if s in nf]
     rows = {}
@@ -551,20 +595,23 @@ def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
         print(f"{ad:6g} {ship[ad]['E']:7.1f} | " + " | ".join(cells))
     print("  (+- = fold SEM of the lifted E / shipped E, MC only; skin/H/He are the 'lo' fold)")
 
+    node_table(res, spots, anchors)
+
     smax = spots[-1]
-    share = smax ** 2 / (h ** 2 + smax ** 2)
-    print(f"\ninfinite-plane extrapolation from the {smax:g} cm spot (model "
-          f"s^2/(h^2+s^2) = {share:.3f}; DIAGNOSTIC):")
+    share = {s: cosine_share(h, s) for s in spots}
+    print(f"\ncosine-emitter extrapolation from the {smax:g} cm spot (share "
+          f"1-h/sqrt(h^2+s^2) = {share[smax]:.3f}; DIAGNOSTIC, an isotropic ground "
+          "never converges):")
     for ad in anchors:
         lo, hi = rows[smax]
-        xlo = (lo[ad]["E"] / ship[ad]["E"] - 1) / share
-        xhi = (hi[ad]["E"] / ship[ad]["E"] - 1) / share
-        pred = "  ".join(f"pred@{s:g} {1 + xlo * s ** 2 / (h ** 2 + s ** 2):.3f} "
+        xlo = (lo[ad]["E"] / ship[ad]["E"] - 1) / share[smax]
+        xhi = (hi[ad]["E"] / ship[ad]["E"] - 1) / share[smax]
+        pred = "  ".join(f"pred@{s:g} {1 + xlo * share[s]:.3f} "
                          f"meas {rows[s][0][ad]['E'] / ship[ad]['E']:.3f}"
                          for s in spots[:-1])
         print(f"  {ad:6g} g/cm2: lift lo {1 + xlo:.3f}  hi {1 + xhi:.3f}   {pred}")
-    print("  model check: measured lifts should rise with the spot roughly as predicted;"
-          " a flat series means the albedo is already converged (or swamped by noise).")
+    print("  model check: if the smaller spots measure well BELOW pred, the largest spot"
+          " likely drew high (or the ground is not cosine-like).")
 
     g = float(getattr(HC, "GATE_STEP", float("nan")))
     if 10.0 in anchors and 20.0 in anchors:
