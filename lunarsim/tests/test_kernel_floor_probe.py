@@ -220,5 +220,67 @@ class FoldCompare(unittest.TestCase):
             self.assertAlmostEqual(x, 1.3, places=9)
 
 
+class TopUp(unittest.TestCase):
+    def test_topup_adds_high_node_seeds_and_collect_pools_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            with redirect_stdout(io.StringIO()):
+                P.emit(out, anchors=(0.0, 2.025), spots=(45.0, 90.0), seeds=2)
+                added = P.topup(out, spots=(90.0,), nodes_from=4, extra=3)
+            nn = {s: P._nodes(s) for s in P.SPECIES}
+            want = 2 * sum(nn[s] - 4 for s in P.SPECIES) * 3        # anchors*nodes*extra
+            self.assertEqual(added, {"nofloor_s90": want, "floor_s90": want})
+            self.assertNotIn("floor_s45", added)
+            arm = out / "floor_s90"
+            m = json.loads((arm / "manifest.json").read_text())
+            self.assertEqual(m["seeds_max"], 5)
+            new = [r for r in m["runs"] if r.get("topup")]
+            self.assertEqual({r["seed"] for r in new}, {3, 4, 5})
+            self.assertTrue(all(r["node"] >= 4 for r in new))
+            # same physics, new seed: run.txt differs from seed 1 only in the seed line
+            a = (arm / "runs" / "aluminium_w0_H_n4_s1" / "run.txt").read_text()
+            b = (arm / "runs" / "aluminium_w0_H_n4_s4" / "run.txt").read_text()
+            self.assertEqual(b, P.build_run(0.0, "H", 4, 4, 90.0, 30.0, 1.0, 1))
+            self.assertNotEqual(a, b)
+            self.assertEqual(len(a.splitlines()), len(b.splitlines()))
+            top = (out / "topup.sh").read_text()
+            self.assertLess(top.index("/nofloor_s90/"), top.index("/floor_s90/"))
+            # incomplete until the top-up runs exist
+            for r in m["runs"]:
+                if r.get("topup"):
+                    continue
+                for o in ORGANS:
+                    for f in templates.scorer_csv_names(o):
+                        (arm / "runs" / r["name"] / f"{f}.csv").write_text("0, 0, 1e-9\n")
+            self.assertIsNone(P.collect_arm(arm))
+            for r in m["runs"]:
+                if r.get("topup"):
+                    v = 2e-9 if r["seed"] == 5 else 1e-9
+                    for o in ORGANS:
+                        for f in templates.scorer_csv_names(o):
+                            (arm / "runs" / r["name"] / f"{f}.csv").write_text(
+                                f"0, 0, {v}\n")
+            got = P.collect_arm(arm)
+            R = got[0.0]["H"]["R"]["skin"]["D"]
+            self.assertAlmostEqual(R[4] * m["phi_ff_cm2"], 6e-9 / 5, delta=1e-20)  # 5 seeds
+            self.assertAlmostEqual(R[0] * m["phi_ff_cm2"], 1e-9, delta=1e-20)       # 2 seeds
+            self.assertEqual(got[0.0]["H"]["Rsem"]["skin"]["D"][0], 0.0)
+            # a second top-up continues past seed 5
+            with redirect_stdout(io.StringIO()):
+                P.topup(out, spots=(90.0,), nodes_from=6, extra=1)
+            m2 = json.loads((arm / "manifest.json").read_text())
+            self.assertEqual(m2["seeds_max"], 6)
+            self.assertTrue((arm / "runs" / "aluminium_w0_H_n6_s6" / "run.txt").exists())
+            self.assertFalse((arm / "runs" / "aluminium_w0_H_n5_s6").exists())
+
+    def test_topup_rejects_unknown_spot(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            with redirect_stdout(io.StringIO()):
+                P.emit(out, anchors=(0.0,), spots=(45.0,), seeds=1)
+            with self.assertRaises(SystemExit):
+                P.topup(out, spots=(180.0,))
+
+
 if __name__ == "__main__":
     unittest.main()

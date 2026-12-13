@@ -62,6 +62,13 @@ Usage (PC, in tmux)
 run_all.sh runs the no-floor arm first, then the floor arm smallest spot first, so a
 stopped batch still leaves complete smaller spots; compare uses every complete spot.
 Re-running run_all.sh skips runs that already have output.
+
+Top-up (after a first compare): the fold is carried by the high-energy nodes, which
+are also the noisiest, so add seeds there only, on both arms:
+    .venv/bin/python paper/kernel_floor_probe.py topup runs/kernel_floor
+    bash runs/kernel_floor/topup.sh | tee runs/kernel_floor_topup.log
+Defaults: H/He nodes >= 4, +16 seeds, spots 90 and 180 cm. New seeds continue past
+the arm's maximum; compare then pools every seed each node has.
 """
 from __future__ import annotations
 
@@ -375,7 +382,8 @@ def collect_arm(d: Path) -> dict | None:
         return None
     got = {}
     for depth in m["grid_gcm2"]:
-        pt = generate._collect_point(d / "runs", MATERIAL, depth, m["seeds"],
+        pt = generate._collect_point(d / "runs", MATERIAL, depth,
+                                     m.get("seeds_max", m["seeds"]),
                                      COMPOSITION, m["phi_ff_cm2"])
         got[float(depth)] = {s: {"R": pt["species"][s]["R"],
                                  "Rsem": pt["species"][s]["Rsem"]} for s in SPECIES}
@@ -630,6 +638,89 @@ def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
 
 
 # --------------------------------------------------------------------------
+# TOP-UP (extra seeds on the dose-carrying high-energy nodes)
+# --------------------------------------------------------------------------
+TOPUP_SPOTS = (90.0, 180.0)
+TOPUP_NODES_FROM = 4
+TOPUP_EXTRA = 16
+
+
+def topup(out: Path, spots=TOPUP_SPOTS, nodes_from: int = TOPUP_NODES_FROM,
+          extra: int = TOPUP_EXTRA, threads: int = 1) -> dict:
+    """Add `extra` new seeds to H/He nodes >= nodes_from, all anchors, both arms, at
+    each spot. Seeds continue past the arm's current maximum, so nothing is redone;
+    collect pools every seed a node has (other nodes keep their original seeds)."""
+    probe = json.loads((out / "probe.json").read_text())
+    spots = sorted(float(x) for x in spots)
+    bad = [x for x in spots if x not in [float(y) for y in probe["spots"]]]
+    if bad:
+        raise SystemExit(f"spots {bad} not in this probe ({probe['spots']})")
+    exp, floor_cm = float(probe["hist_exp"]), float(probe["floor_cm"])
+    added, order = {}, []
+    for floor in (False, True):
+        for spot in spots:
+            a = arm_name(floor, spot)
+            d = out / a
+            m = json.loads((d / "manifest.json").read_text())
+            s0 = int(m.get("seeds_max", m["seeds"]))
+            have = {r["name"] for r in m["runs"]}
+            n = 0
+            for depth in m["grid_gcm2"]:
+                for sname in SPECIES:
+                    for j in range(nodes_from, _nodes(sname)):
+                        for seed in range(s0 + 1, s0 + extra + 1):
+                            rn = generate._run_name(MATERIAL, depth, sname, j, seed)
+                            if rn in have:
+                                continue
+                            (d / "runs" / rn).mkdir(parents=True, exist_ok=True)
+                            (d / "runs" / rn / "run.txt").write_text(build_run(
+                                float(depth), sname, j, seed, spot,
+                                floor_cm if floor else None, exp, threads))
+                            m["runs"].append({"name": rn, "wall_gcm2": depth,
+                                              "species": sname, "node": j,
+                                              "seed": seed, "topup": True})
+                            n += 1
+            m["seeds_max"] = s0 + extra
+            m.setdefault("topups", []).append(
+                {"nodes_from": nodes_from, "seeds": [s0 + 1, s0 + extra]})
+            (d / "manifest.json").write_text(json.dumps(m, indent=2))
+            _write_runner(d)
+            added[a] = n
+            order.append(a)
+    t = out / "topup.sh"
+    t.write_text("#!/usr/bin/env bash\n"
+                 "# Kernel floor probe top-up: extra seeds on the high-energy nodes.\n"
+                 "# Arm runners skip finished runs, so this is safe to stop and re-run.\n"
+                 "set -uo pipefail\n"
+                 'here="$(cd "$(dirname "$0")" && pwd)"\n'
+                 + "".join(f'bash "$here/{a}/run_all.sh"\n' for a in order))
+    t.chmod(0o755)
+    print(f"top-up -> {out}: H/He nodes >= {nodes_from}, +{extra} seeds, spots "
+          f"{', '.join(f'{x:g}' for x in spots)} cm")
+    for a in order:
+        print(f"  {a:14s} +{added[a]} runs")
+    print(f"  total +{sum(added.values())} runs; start with: bash {t}")
+    tf = out / "pilot_times.txt"
+    if tf.exists():
+        times = {}
+        for row in tf.read_text().splitlines():
+            parts = row.split()
+            if len(parts) == 2:
+                times[parts[0]] = float(parts[1])
+        smax = max(float(x) for x in probe["spots"])
+        hmax = histories(smax, exp)
+        per = sum(v for k, v in times.items()
+                  if int(re.search(r"_n(\d+)_s", k).group(1)) >= nodes_from)
+        cpu = per * sum(histories(x, exp) for x in spots) / hmax \
+            * len(probe["anchors"]) * extra
+        import os
+        nproc = os.cpu_count() or 1
+        print(f"  floor arms ~{cpu / 3600:.0f} CPU-h -> ~{cpu / 3600 / nproc:.1f} h wall on "
+              f"{nproc} cores (from pilot_times; no-floor arms extra, unmeasured)")
+    return added
+
+
+# --------------------------------------------------------------------------
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -645,6 +736,12 @@ def main(argv=None) -> int:
     ps = sub.add_parser("estimate")
     ps.add_argument("out", type=Path)
     ps.add_argument("--nproc", type=int, default=None)
+    pt = sub.add_parser("topup")
+    pt.add_argument("out", type=Path)
+    pt.add_argument("--spots", type=float, nargs="+", default=list(TOPUP_SPOTS))
+    pt.add_argument("--nodes-from", type=int, default=TOPUP_NODES_FROM)
+    pt.add_argument("--extra", type=int, default=TOPUP_EXTRA)
+    pt.add_argument("--threads", type=int, default=1)
     pc = sub.add_parser("compare")
     pc.add_argument("out", type=Path)
     pc.add_argument("--phi", type=float, default=400.0)
@@ -653,6 +750,8 @@ def main(argv=None) -> int:
         emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads)
     elif a.cmd == "estimate":
         estimate(a.out, a.nproc)
+    elif a.cmd == "topup":
+        topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
     else:
         compare(a.out, a.phi)
     return 0
