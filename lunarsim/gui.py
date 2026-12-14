@@ -39,7 +39,8 @@ from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
                         gauge_size_flag, _gauge_corr,
                         beam_footprint_flag,
                         assess_gcr_thinwall, _gcr_thinwall_applies, career_basis,
-                        _gcr_thinwall_calibrated, areal_density_confidence)
+                        _gcr_thinwall_calibrated, areal_density_confidence,
+                        gcr_floor_lift)
 from .geometry import _enclosing_radius_cm
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
@@ -2164,8 +2165,8 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
     # Headline dose-equivalent runs on the ICRP-60 Q(L) habitat-wide skin scorer,
     # the same Q CONVENTION as the below-gate thin-wall kernel, so the Q model does
     # not flip at the ~19 g/cm2 crossover. The QUANTITY does (lining H here, organ E
-    # in the kernel): ~1.11 of the 1.22 gate step is that switch, ~1.10 the engines
-    # (headline_context.GATE_STEP_ENGINE). The ICRP skin-lining headline is OLTARIS-validated in the thick
+    # in the kernel); since the 2026-12-14 floor-lifted kernel the gate step is a
+    # ~1.04 residual, unsplit (headline_context.GATE_STEP). The ICRP skin-lining headline is OLTARIS-validated in the thick
     # regime (~1.1x at 50 g/cm2, where final designs sit) and stays the
     # conservative, safe-erring choice through the messy middle band. The
     # NASA/Cucinotta Q twin is kept as a labelled conservative cross-check (it
@@ -2341,12 +2342,28 @@ _HORIZON_KERNEL_NOTE = ("Site horizon on the thin-wall kernel: the dose is scale
                         "tested on the kernel itself.")
 
 
-def _thinwall_size_note(calibrated, horizon_deg=0.0):
-    """Card note for the kernel path: None when calibrated on the open plain, else
-    the amber material and/or horizon caveat."""
+_FLOOR_METHOD_NOTE = {
+    "measured": ("The kernel includes the lunar ground: albedo from a regolith floor "
+                 "under the shell, measured with and without the floor and applied "
+                 "node by node (+8–18% on E for 0–20 g/cm² Al)."),
+    "transferred": ("The ground albedo lift was measured for aluminium and "
+                    "transferred to this material (indicative)."),
+    None: "The kernel has no regolith floor (no ground albedo).",
+}
+_FLOOR_TRANSFER_NOTE = ("Ground albedo on this wall is indicative: the regolith "
+                        "backscatter lift (+10–18% on E) was measured for aluminium "
+                        "walls and transferred to this material; its own floor probe "
+                        "has not run yet.")
+
+
+def _thinwall_size_note(calibrated, horizon_deg=0.0, floor_lift=None):
+    """Card note for the kernel path: None when calibrated on the open plain with a
+    measured ground albedo, else the amber material / albedo / horizon caveat."""
     parts = []
     if not calibrated:
         parts.append(_thinwall_note(False)[1])
+    elif floor_lift == "transferred":
+        parts.append(_FLOOR_TRANSFER_NOTE)
     if horizon_deg:
         parts.append(_HORIZON_KERNEL_NOTE)
     return ("#d29922", " ".join(parts)) if parts else None
@@ -2438,7 +2455,8 @@ def _suit_score_card(a, rel_txt, context=None, size_note=None):
 
 
 def _suit_metric_cards(a, job, calibrated):
-    size_note = _thinwall_size_note(calibrated, _job_horizon(job))
+    size_note = _thinwall_size_note(calibrated, _job_horizon(job),
+                                    gcr_floor_lift(job.spec))
     ad = job.spec.areal_density_gcm2()
     return [
         _suit_score_card(a, _gcr_pm(a.rel_err, a, brief=True),
@@ -2454,8 +2472,11 @@ def _suit_metric_cards(a, job, calibrated):
 
 
 def _suit_analysis_body(a, job, calibrated):
+    floor = gcr_floor_lift(job.spec)
     calib_note = ("" if calibrated else
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
+    if calibrated and floor == "transferred":
+        calib_note = "  ⚠ ground albedo transferred from Al, indicative"
     return [
         _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
             f"{_per_hour_msv(a):.4f} mSv/h{_gcr_pm(a.rel_err, a)}"),
@@ -2487,7 +2508,8 @@ def _thinwall_metric_cards(a, job, calibrated):
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
-    size_note = _thinwall_size_note(calibrated, _job_horizon(job))
+    size_note = _thinwall_size_note(calibrated, _job_horizon(job),
+                                    gcr_floor_lift(job.spec))
     return ([banner] if banner else []) + [
         _score_card(a.annual_msv, rel_txt, a,
                     qf_label="ICRP-60 Q(L) · thin-wall phantom-matched",
@@ -2512,8 +2534,11 @@ def _thinwall_analysis_body(a, job, calibrated):
     if _is_suit(job.spec):
         return _suit_analysis_body(a, job, calibrated)
     s = a.summary("career")
+    floor = gcr_floor_lift(job.spec)
     calib_note = ("" if calibrated else
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
+    if calibrated and floor == "transferred":
+        calib_note = "  ⚠ ground albedo transferred from Al, indicative"
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
@@ -2536,7 +2561,7 @@ def _thinwall_analysis_body(a, job, calibrated):
                  "aluminium response kernel R(E) (per-organ shells, ICRP-60 Q baked "
                  "in) and normalised to the true free-field flux — no flood gauge, no "
                  "distance correction. Whole-body effective dose is the wₜ-weighted "
-                 "organ sum.",
+                 "organ sum. " + _FLOOR_METHOD_NOTE.get(floor, ""),
                  style={"color": MUTED, "fontSize": "10px",
                         "marginTop": "12px", "fontStyle": "italic"}),
     ]

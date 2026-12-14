@@ -911,6 +911,147 @@ def check(cand: Path = CANDIDATE, shipped: Path = SHIPPED) -> dict:
     return out
 
 
+# --- promotion (user option A, 2026-12-14) -----------------------------------
+# promote: shipped Al kernel -> *_prefloor.json backup, candidate -> shipped name.
+# transfer: poly / EVA per-element kernels have no floor probe of their own yet, so
+# they take the MEASURED Al lift R_floor/R_prefloor node by node (same species,
+# organ, quantity), linearly interpolated in wall areal density between the lifted
+# Al anchors. Anchors above the top lifted Al anchor stay untouched (as Al's 50).
+# The albedo is a property of the ground, so the Al ratio is a reasonable stand-in,
+# but a hydrogen-rich wall moderates the albedo neutrons differently: the result is
+# stamped INDICATIVE and the GUI shows it amber until probe B measures it.
+PREFLOOR = SHIPPED.with_name("gcr_thinwall_kernel_perelem_prefloor.json")
+TRANSFER_TARGETS = {
+    "polyethylene": SHIPPED.with_name("gcr_thinwall_kernel_perelem_poly.json"),
+    "evasuit": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva.json"),
+}
+TRANSFER_STATUS = "INDICATIVE: Al-measured floor lift transferred"
+
+
+def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
+            backup: Path = PREFLOOR, date: str = "2026-12-14") -> None:
+    """Back up the shipped kernel, then install the candidate under the shipped name."""
+    cand, shipped, backup = Path(cand), Path(shipped), Path(backup)
+    if backup.exists():
+        raise SystemExit(f"{backup.name} already exists: promotion already done?")
+    C = json.loads(cand.read_text())
+    if C["meta"].get("floor_lift", {}).get("status") != "CANDIDATE":
+        raise SystemExit(f"{cand.name} is not a floor-lift CANDIDATE")
+    backup.write_bytes(shipped.read_bytes())
+    C["meta"]["floor_lift"]["status"] = f"PROMOTED {date} (user option A)"
+    C["meta"]["floor_lift"]["prefloor_backup"] = backup.name
+    d = C["meta"].get("description", "")
+    if d.startswith("CANDIDATE "):
+        C["meta"]["description"] = d[len("CANDIDATE "):]
+    shipped.write_text(json.dumps(C, indent=1) + "\n")
+    cand.unlink()
+    print(f"backup {backup.name}; promoted -> {shipped.name}; removed {cand.name}")
+
+
+def _lift_at(wall: float, ratios: dict):
+    """Per-node ratio arrays interpolated linearly in wall g/cm2 between Al anchors;
+    None above the top lifted anchor (untouched)."""
+    ws = sorted(ratios)
+    if wall > ws[-1] + 1e-9:
+        return None
+    if wall <= ws[0]:
+        return ratios[ws[0]]
+    for lo, hi in zip(ws, ws[1:]):
+        if lo - 1e-9 <= wall <= hi + 1e-9:
+            t = (wall - lo) / (hi - lo)
+            a, b = ratios[lo], ratios[hi]
+            return {s: {o: {q: [x + t * (y - x) for x, y in zip(a[s][o][q], b[s][o][q])]
+                            for q in a[s][o]} for o in a[s]} for s in a}
+    raise AssertionError(wall)
+
+
+def al_lift_ratios(lifted: dict, prefloor: dict) -> dict:
+    """{wall: {species: {organ: {q: [R_floor/R_prefloor per node]}}}} at the lifted
+    Al anchors (ratio 1 where the prefloor response is zero)."""
+    anchors = [float(a) for a in lifted["meta"]["floor_lift"]["anchors_lifted_gcm2"]]
+    pa = {float(p["wall_gcm2"]): p for p in prefloor["points"]}
+    out = {}
+    for p in lifted["points"]:
+        w = float(p["wall_gcm2"])
+        if w not in anchors:
+            continue
+        out[w] = {}
+        for s, sp in p["species"].items():
+            ref = pa[w]["species"][s]
+            out[w][s] = {o: {q: [(x / r) if r else 1.0 for x, r in
+                                 zip(sp["R"][o][q], ref["R"][o][q])]
+                             for q in sp["R"][o]} for o in sp["R"]}
+    return out
+
+
+def transfer(target: Path, lifted: Path = SHIPPED, prefloor: Path = PREFLOOR,
+             date: str = "2026-12-14") -> list:
+    """Apply the measured Al floor lift to a poly / EVA per-element kernel in place
+    (backup *_prefloor.json first). Returns the anchors lifted."""
+    target = Path(target)
+    T = json.loads(target.read_text())
+    if "floor_lift" in T["meta"]:
+        raise SystemExit(f"{target.name} already carries a floor lift")
+    L, P = json.loads(Path(lifted).read_text()), json.loads(Path(prefloor).read_text())
+    if not str(L["meta"].get("floor_lift", {}).get("status", "")).startswith("PROMOTED"):
+        raise SystemExit("Al floor lift is not promoted yet")
+    ratios = al_lift_ratios(L, P)
+    backup = target.with_name(target.stem + "_prefloor.json")
+    if backup.exists():
+        raise SystemExit(f"{backup.name} already exists")
+    backup.write_bytes(target.read_bytes())
+    done, kept = [], []
+    for p in T["points"]:
+        w = float(p["wall_gcm2"])
+        r = _lift_at(w, ratios)
+        if r is None:
+            kept.append(w)
+            continue
+        for s, sp in p["species"].items():
+            if sp["nodes_pernuc_mev"] != L["points"][0]["species"][s]["nodes_pernuc_mev"]:
+                raise SystemExit(f"node grid mismatch for {s}")
+            for o in sp["R"]:
+                for q in sp["R"][o]:
+                    f = r[s][o][q]
+                    sp["R"][o][q] = [x * k for x, k in zip(sp["R"][o][q], f)]
+                    if "Rsem" in sp and o in sp["Rsem"] and q in sp["Rsem"][o]:
+                        sp["Rsem"][o][q] = [x * k for x, k in zip(sp["Rsem"][o][q], f)]
+        done.append(w)
+    fl = L["meta"]["floor_lift"]
+    T["meta"]["floor_lift"] = {
+        "status": TRANSFER_STATUS,
+        "date": date,
+        "method": "R x (Al R_floor / Al R_prefloor) per species/organ/quantity/node, "
+                  "linear in wall g/cm2 between the lifted Al anchors",
+        "al_anchors_gcm2": sorted(ratios),
+        "anchors_lifted_gcm2": sorted(done),
+        "anchors_untouched_gcm2": sorted(kept),
+        "al_source": Path(lifted).name, "al_prefloor": Path(prefloor).name,
+        "al_provenance": fl.get("provenance"),
+        "prefloor_backup": backup.name,
+        "note": "No floor probe for this material yet (probe B pending). The ground "
+                "albedo is a property of the regolith, but a hydrogen-rich wall "
+                "moderates the albedo neutrons differently from Al: indicative.",
+    }
+    target.write_text(json.dumps(T, indent=1) + "\n")
+    print(f"{target.name}: lifted {sorted(done)}, untouched {sorted(kept)}; "
+          f"backup {backup.name}")
+    return done
+
+
+def transfer_check(material: str, target: Path | None = None) -> None:
+    """E with transferred lift / prefloor E at the material's anchors and 19 g/cm2."""
+    target = Path(target or TRANSFER_TARGETS[material])
+    T = json.loads(target.read_text())
+    B = json.loads(target.with_name(target.stem + "_prefloor.json").read_text())
+    depths = sorted({float(p["wall_gcm2"]) for p in T["points"]})
+    for phi in (400.0, 1100.0):
+        a, b = fold(B, depths, phi), fold(T, depths, phi)
+        print(f"\n{material} phi {phi:g} MV  E prefloor -> lifted (ratio)")
+        for d in depths:
+            print(f"  {d:6g}  {a[d]['E']:7.1f} -> {b[d]['E']:7.1f}  ({b[d]['E'] / a[d]['E']:.3f})")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -943,6 +1084,10 @@ def main(argv=None) -> int:
     pc = sub.add_parser("compare")
     pc.add_argument("out", type=Path)
     pc.add_argument("--phi", type=float, default=400.0)
+    sub.add_parser("promote")
+    px = sub.add_parser("transfer")
+    px.add_argument("materials", nargs="*", default=list(TRANSFER_TARGETS))
+    px.add_argument("--check-only", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "emit":
         emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads)
@@ -954,6 +1099,13 @@ def main(argv=None) -> int:
         check(a.cand)
     elif a.cmd == "topup":
         topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
+    elif a.cmd == "promote":
+        promote()
+    elif a.cmd == "transfer":
+        for m in a.materials:
+            if not a.check_only:
+                transfer(TRANSFER_TARGETS[m])
+            transfer_check(m)
     else:
         compare(a.out, a.phi)
     return 0

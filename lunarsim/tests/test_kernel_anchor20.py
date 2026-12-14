@@ -131,7 +131,8 @@ class FoldClosure(unittest.TestCase):
         live = json.loads(A.SHIPPED.read_text())
         self.assertIn(20.0, [p["wall_gcm2"] for p in live["points"]])
         self.assertIn("anchor20_spot45", live["meta"])
-        self.assertAlmostEqual(A.fold_table(None, (19.0,))[19.0]["E"], 176.5, delta=0.1)
+        # 176.5 at the 20 anchor's promotion; 207.9 since the 2026-12-14 floor lift
+        self.assertAlmostEqual(A.fold_table(None, (19.0,))[19.0]["E"], 207.9, delta=0.1)
 
 
 if __name__ == "__main__":

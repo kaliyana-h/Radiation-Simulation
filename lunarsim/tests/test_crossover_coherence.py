@@ -147,8 +147,9 @@ class TestCrossoverCoherence(unittest.TestCase):
         # 5/6-20 GeV/n tail (same energy range as the flood source): x1.15 at the
         # gate -> ~183; 184.3 since the 2026-11-25 45 cm spot rebuild of the 50
         # anchor (interpolation weight); 176.5 since the 2026-12-08 20 g/cm2
-        # anchor (the 10->50 chord read high). Regression anchor, not a target.
-        self.assertAlmostEqual(self.perel[19.0]["E_msv_yr"], 176.5, delta=15.0)
+        # anchor (the 10->50 chord read high); 207.9 since the 2026-12-14
+        # regolith-floor promotion (x1.178 measured lift). Regression anchor, not a target.
+        self.assertAlmostEqual(self.perel[19.0]["E_msv_yr"], 207.9, delta=15.0)
         self.assertGreater(self.base[19.0]["E_msv_yr"], 450.0)
 
     def test_organ_absorbed_in_self_shielding_band(self):

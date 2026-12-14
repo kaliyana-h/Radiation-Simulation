@@ -167,7 +167,7 @@ class RunResume(unittest.TestCase):
                 calls.append(name)
                 return raw
             return f
-        kernel = {"git": "g1", "E19": 176.5, "D19": 0.3, "Q19": 2.0,
+        kernel = {"git": "g1", "E19": 207.9, "D19": 0.3, "Q19": 2.0,
                   "E50": 150.0, "D50": 0.25, "Q50": 1.81}
         spe = {"git": "g1", "bfo_mgy_eq": 39.2, "skin_msv": 55.4, "bfo_rel": 0.21,
                "effective_msv": 45.3}

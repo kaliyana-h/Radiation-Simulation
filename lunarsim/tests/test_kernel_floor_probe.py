@@ -376,5 +376,89 @@ class Build(unittest.TestCase):
         self.assertNotEqual(Path(D._GCR_THINWALL_KERNEL_PERELEM).name, P.CANDIDATE.name)
 
 
+
+def _mini(walls, lift=None, status=None):
+    """Tiny per-element kernel: one H species, 2 nodes, one organ."""
+    pts = []
+    for w in walls:
+        f = (lift or {}).get(w, 1.0)
+        pts.append({"wall_gcm2": w, "seeds": 1, "species": {"H": {
+            "nodes_pernuc_mev": [100.0, 1000.0],
+            "R": {"deep": {"D": [1.0 * f, 2.0 * f], "I": [3.0 * f, 4.0 * f]}},
+            "Rsem": {"deep": {"D": [0.1 * f, 0.2 * f], "I": [0.3 * f, 0.4 * f]}}}}})
+    meta = {"description": "CANDIDATE x" if status == "CANDIDATE" else "x"}
+    if status:
+        meta["floor_lift"] = {"status": status}
+    return {"meta": meta, "points": pts}
+
+
+class PromoteTransfer(unittest.TestCase):
+    def test_promote_backs_up_installs_and_refuses_twice(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            cand, ship, bak = d / "cand.json", d / "ship.json", d / "pre.json"
+            cand.write_text(json.dumps(_mini([0.0], {0.0: 1.2}, "CANDIDATE")))
+            ship.write_text(json.dumps(_mini([0.0])))
+            old = ship.read_bytes()
+            with redirect_stdout(io.StringIO()):
+                P.promote(cand, ship, bak)
+            self.assertEqual(bak.read_bytes(), old)
+            self.assertFalse(cand.exists())
+            S = json.loads(ship.read_text())
+            self.assertTrue(S["meta"]["floor_lift"]["status"].startswith("PROMOTED"))
+            self.assertEqual(S["meta"]["description"], "x")
+            cand.write_text(json.dumps(_mini([0.0], None, "CANDIDATE")))
+            with self.assertRaises(SystemExit):
+                P.promote(cand, ship, bak)
+
+    def test_lift_at_interpolates_and_stops_above_top_anchor(self):
+        r = {w: {"H": {"deep": {"D": [v, 2 * v]}}} for w, v in ((0.0, 1.1), (20.0, 1.3))}
+        mid = P._lift_at(10.0, r)["H"]["deep"]["D"]
+        self.assertAlmostEqual(mid[0], 1.2)
+        self.assertAlmostEqual(mid[1], 2.4)
+        self.assertEqual(P._lift_at(0.0, r), r[0.0])
+        self.assertIsNone(P._lift_at(50.0, r))
+
+    def test_promoted_kernels_carry_their_floor_status(self):
+        al = json.loads(P.SHIPPED.read_text())["meta"]["floor_lift"]
+        self.assertTrue(al["status"].startswith("PROMOTED"))
+        self.assertTrue(P.PREFLOOR.exists())
+        self.assertFalse(P.CANDIDATE.exists())
+        for mat, path in P.TRANSFER_TARGETS.items():
+            fl = json.loads(Path(path).read_text())["meta"]["floor_lift"]
+            self.assertTrue(fl["status"].startswith("INDICATIVE"), mat)
+            self.assertTrue(Path(path).with_name(Path(path).stem + "_prefloor.json").exists())
+
+    def test_transferred_bare_matches_al_and_50_untouched(self):
+        al = json.loads(P.SHIPPED.read_text())
+        poly = json.loads(Path(P.TRANSFER_TARGETS["polyethylene"]).read_text())
+        pre = json.loads(Path(P.TRANSFER_TARGETS["polyethylene"]).with_name(
+            "gcr_thinwall_kernel_perelem_poly_prefloor.json").read_text())
+        # responses identical on the bare anchor (Rsem differs: Al carries the build's
+        # propagated SEM, poly its own SEM scaled by the lift)
+        for sp, v in _point(poly, 0.0)["species"].items():
+            for o, qs in v["R"].items():
+                for q, arr in qs.items():
+                    ref = _point(al, 0.0)["species"][sp]["R"][o][q]
+                    for x, y in zip(arr, ref):
+                        self.assertAlmostEqual(x, y, delta=1e-9 * max(abs(y), 1e-30))
+        self.assertEqual(_point(poly, 50.0)["species"], _point(pre, 50.0)["species"])
+
+    def test_gui_floor_status_per_material(self):
+        from lunarsim import dosimetry as D
+        from lunarsim.spec import HabitatSpec, WallLayer
+        def dome(mat, cm):
+            return HabitatSpec(name="d", shape="dome", inner_radius_cm=750.0,
+                               walls=[WallLayer(mat, cm)])
+        self.assertEqual(D.gcr_floor_lift(dome("aluminium", 0.75)), "measured")
+        self.assertEqual(D.gcr_floor_lift(dome("polyethylene", 2.0)), "transferred")
+        from lunarsim import gui
+        self.assertIn("aluminium", gui._FLOOR_TRANSFER_NOTE)
+        self.assertNotIn(gui._FLOOR_TRANSFER_NOTE,
+                         str(gui._thinwall_size_note(True, 0.0, "measured")))
+        self.assertIn(gui._FLOOR_TRANSFER_NOTE,
+                      str(gui._thinwall_size_note(True, 0.0, "transferred")))
+
+
 if __name__ == "__main__":
     unittest.main()

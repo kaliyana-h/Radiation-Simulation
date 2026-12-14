@@ -86,7 +86,7 @@ Z_PASS, Z_WARN = 2.0, 3.0
 # date, note). Used only for the DRIFT column.
 # ---------------------------------------------------------------------------
 BASELINES = {
-    "kernel.E19": (176.5, None, "2026-12-08", "kernel E@19 after 20 g/cm2 anchor"),
+    "kernel.E19": (207.9, None, "2026-12-14", "kernel E@19 after regolith-floor promotion (176.5 pre-floor)"),
     "spe.feb_bfo": (39.2, None, "2026-12-08", "RBE1.5 x D 3-6 cm shell (was 44.1 deep NASA-H)"),
     "spe.feb_eff": (45.3, None, "2026-12-08", "NASA-Q effective, laptop fold"),
     "phi54.D400": (0.250, 0.03, "2026-12-02", "PC GUI 200 mm dome"),

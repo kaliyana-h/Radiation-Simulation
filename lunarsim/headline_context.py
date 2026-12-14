@@ -58,28 +58,23 @@ PHYSICS_LIST_REL = 0.074   # QMD vs modular fragmentation (fragmentation_sensiti
 CEILING_SURFACE = 0.015    # +1.5% at 0 g/cm2 ...
 CEILING_DEEP = 0.04        # ... growing to +4% at 50 g/cm2
 CEILING_DEEP_GCM2 = 50.0
-GATE_STEP = 1.221          # kernel->flood headline step at the 19 g/cm2 crossover:
-                           # flood skin 215.5 (+/-0.6%, MEASURED 2026-11-16 after the
-                           # phi->W + 100-point spectrum fixes) / kernel E 176.5 (Al
-                           # dome) = 1.221 since the 2026-12-08 20 g/cm2 kernel anchor
-                           # (paper/kernel_anchor20.py): the 10->50 shell-sum chord had
-                           # read 4.6% high at the gate (E 184.3 -> step 1.169; 182.6
-                           # before the 2026-11-25 45 cm spot rebuild of the 50
-                           # anchor, paper/kernel_spot45_regen.py). Was 1.180
-                           # with the 22 cm kernel, 1.196 on 2026-11-05 (flood 218.4),
-                           # ~1.4 before the tail promotion (paper/tail_vs_flood.py,
-                           # gate_ratio_decompose.py)
-# GATE_STEP is NOT a like-for-like engine disagreement: the flood headline is the
-# habitat-LINING dose equivalent H, the kernel headline the organ-weighted
-# EFFECTIVE dose E, both on ICRP-60 Q(L). Same Q convention, different quantity
-# (review 2026-12-08 #3). Split, approximately: the like-for-like engine step
-# (kernel sphere vs flood phantom, paper/qbar_breakdown.py: agree 0.983 at 50,
-# Q 2.106 vs 2.229 at 19) is ~1.10; the remaining ~1.11 is the lining-H -> organ-E
-# quantity switch (skin-lining H/He Q and the regolith-albedo neutron share, which
-# the kernel has no floor for). Reported for transparency; the band term still
-# uses the full GATE_STEP, so no number moves.
-GATE_STEP_ENGINE = 1.10    # approximate (review estimate), not a fitted value
-GATE_STEP_QUANTITY = GATE_STEP / GATE_STEP_ENGINE
+GATE_STEP = 1.037          # kernel->flood headline step at the 19 g/cm2 crossover:
+                           # flood skin 215.5 (+/-0.6%, MEASURED 2026-11-16) / kernel E
+                           # 207.9 (Al dome) since the 2026-12-14 regolith-floor kernel
+                           # promotion (paper/kernel_floor_probe.py, 180 cm floor arms,
+                           # kernel E@19 x1.178 +/- 0.061). Was 1.221 on the pre-floor
+                           # kernel (E 176.5, 2026-12-08 20 g/cm2 anchor), 1.169 before
+                           # that anchor, 1.180 with the 22 cm kernel, ~1.4 before the
+                           # tail promotion (paper/tail_vs_flood.py)
+# Before the floor the 1.221 step split, approximately, into ~1.10 like-for-like
+# engine (kernel sphere vs flood phantom, paper/qbar_breakdown.py) x ~1.11 lining-H
+# -> organ-E quantity switch, part of which was the regolith-albedo neutron share the
+# kernel had no floor for (review 2026-12-08 #3). The floor lift lands on both parts
+# (E x1.18, skin x1.12 at 19), so that split is RETIRED, not re-measured: the residual
+# 1.037 is inside the lift's own +/-6% and is reported unsplit. The band term uses
+# the full GATE_STEP as before.
+GATE_STEP_ENGINE = GATE_STEP   # residual, unsplit since the 2026-12-14 floor promotion
+GATE_STEP_QUANTITY = 1.0
 # Flux below the kernel's lowest energy node is dropped by the fold (kernel engine
 # only; the flood transports the full spectrum). Bounded 2026-11-20 as an UPPER
 # limit of the low read: <=5% bare, <=3% at 2.025 g/cm2, 0 from 10 g/cm2 up (those
@@ -301,8 +296,8 @@ def systematic_band(ad_gcm2: float, engine: str,
         # the kernel reads low of the flood at the hand-off, the flood high
         lo, hi = (1.0, step) if engine == "kernel" else (1 / step, 1.0)
         terms.append({"key": "gate",
-                      "label": (f"engine hand-off (≈×{GATE_STEP_ENGINE:.2f} engine · "
-                                f"≈×{GATE_STEP_QUANTITY:.2f} lining H → organ E)"),
+                      "label": (f"engine hand-off (≈×{GATE_STEP:.2f} residual, kernel "
+                                f"floor-lifted; lining H → organ E unsplit)"),
                       "lo": lo, "hi": hi, "kind": "bias", "in_band": True})
     terms.append({"key": "q_model", "label": "quality-factor convention (NASA Q)",
                   "lo": 1.0, "hi": NASA_Q_RATIO, "kind": "bias", "in_band": False})

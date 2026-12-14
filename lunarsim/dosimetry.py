@@ -1620,6 +1620,28 @@ def _gcr_fold_material(spec) -> str:
     return _gcr_calibration_material(spec)
 
 
+def gcr_floor_lift(spec) -> Optional[str]:
+    """Regolith-albedo status of the thin-wall kernel this design folds on:
+    'measured' (Al: lift measured by paper/kernel_floor_probe.py, promoted
+    2026-12-14), 'transferred' (poly / EVA: the Al-measured lift applied node by
+    node -- indicative until their own floor probe runs) or None (kernel in vacuum,
+    e.g. the legacy lumped kernels)."""
+    material = _gcr_fold_material(spec)
+    pe = current_model().perelement == "perelement"
+    if pe and _has_perelem_material_kernel(material):
+        K = _load_gcr_thinwall_kernel_perelem_material(material)
+    elif pe and _has_perelem_kernel():
+        K = _load_gcr_thinwall_kernel_perelem()
+    else:
+        K = _load_gcr_thinwall_kernel(material)
+    status = str(K.get("meta", {}).get("floor_lift", {}).get("status", ""))
+    if status.startswith("PROMOTED"):
+        return "measured"
+    if status.startswith("INDICATIVE"):
+        return "transferred"
+    return None
+
+
 def _gcr_thinwall_calibrated(spec) -> bool:
     """True when the thin-wall fold sits squarely on its calibration: in-regime AND the
     wall is dominated by the material the loaded kernel was transported through

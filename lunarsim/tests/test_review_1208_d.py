@@ -81,7 +81,8 @@ class SkinUnit(unittest.TestCase):
 class GateSplit(unittest.TestCase):
     def test_product_and_label(self):
         self.assertAlmostEqual(hc.GATE_STEP_ENGINE * hc.GATE_STEP_QUANTITY, hc.GATE_STEP)
-        self.assertAlmostEqual(hc.GATE_STEP_QUANTITY, hc.GATE_STEP / 1.10)
+        self.assertAlmostEqual(hc.GATE_STEP_QUANTITY, 1.0)   # split retired 2026-12-14 (floor)
+        self.assertLess(hc.GATE_STEP, 1.10)
         self.assertTrue(any(t["key"] == "gate"
                             for t in hc.systematic_band(18.0, "kernel")["terms"]))
         for ad in (5.0, 18.0, 25.0, 60.0):
