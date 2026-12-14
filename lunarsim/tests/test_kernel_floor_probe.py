@@ -282,5 +282,77 @@ class TopUp(unittest.TestCase):
                 P.topup(out, spots=(180.0,))
 
 
+class Build(unittest.TestCase):
+    def test_regularise_replaces_badly_measured_nodes(self):
+        L = {"skin": {"I": [(1.1, 0.011), (1.3, 0.026), (9.6, 5.7), (1.0, 0.0)]}}
+        st = {}
+        R = P._regularise(L, 0.30, st)["skin"]["I"]
+        self.assertEqual(R[:2], L["skin"]["I"][:2])                 # good nodes kept
+        w1, w2 = 1 / 0.011 ** 2, 1 / 0.026 ** 2
+        m = (1.1 * w1 + 1.3 * w2) / (w1 + w2)
+        self.assertAlmostEqual(R[2][0], m)
+        self.assertAlmostEqual(R[3][0], m)                          # zero-denominator node
+        self.assertGreater(R[2][1], 1 / math.sqrt(w1 + w2))         # spread added
+        self.assertEqual(st, {"replaced": 2, "nodes": 4})
+
+    def _fake(self, depths, scale):
+        return {"probe": {"anchors": depths, "spots": [180.0], "floor_cm": 30.0},
+                "nofloor": {180.0: _arm_from_ship(depths)},
+                "floor": {180.0: _arm_from_ship(depths, scale)}, "incomplete": []}
+
+    def _manifests(self, out):
+        for a, sm in (("floor_s180", 24), ("nofloor_s180", 24)):
+            (out / a).mkdir(parents=True)
+            (out / a / "manifest.json").write_text(json.dumps(
+                {"seeds": 8, "seeds_max": sm, "topups": [{"extra": 16}]}))
+
+    def test_build_writes_candidate_lifts_probed_anchors_only(self):
+        depths = [0.0, 2.025, 10.0, 20.0]
+        before = P.SHIPPED.read_bytes()
+        with tempfile.TemporaryDirectory() as d:
+            out, dest = Path(d) / "probe", Path(d) / "cand.json"
+            self._manifests(out)
+            with mock.patch.object(P, "collect", return_value=self._fake(depths, 1.10)):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    P.build(out, dest=dest)
+                    chk = P.check(dest)
+            C = json.loads(dest.read_text())
+        self.assertEqual(P.SHIPPED.read_bytes(), before)            # shipped only read
+        fl = C["meta"]["floor_lift"]
+        self.assertEqual(fl["status"], "CANDIDATE")
+        self.assertEqual(fl["anchors_lifted_gcm2"], depths)
+        self.assertEqual(fl["anchors_untouched_gcm2"], [50.0])
+        self.assertEqual(fl["seeds"]["floor"], 24)
+        self.assertTrue(C["meta"]["description"].startswith("CANDIDATE"))
+        self.assertEqual(_point(C, 50.0)["species"], _point(SHIPPED, 50.0)["species"])
+        h0, h1 = _point(SHIPPED, 10.0)["species"]["H"], _point(C, 10.0)["species"]["H"]
+        self.assertAlmostEqual(h1["R"]["deep"]["I"][-1], 1.10 * h0["R"]["deep"]["I"][-1])
+        a, b = chk[400.0]
+        for ad in depths + [19.0]:
+            self.assertAlmostEqual(b[ad]["E_H"] / a[ad]["E_H"], 1.10, places=6)
+            self.assertAlmostEqual(b[ad]["E_He"] / a[ad]["E_He"], 1.10, places=6)
+            # heavies only gain He's albedo per nucleon, so total E rises, but by
+            # less than the H/He lift where heavy ions carry much of the dose
+            self.assertGreater(b[ad]["E"], a[ad]["E"])
+            self.assertLessEqual(b[ad]["E"] / a[ad]["E"], 1.10 + 1e-6)
+        txt = buf.getvalue()
+        self.assertIn("untouched anchors identical to shipped: yes", txt)
+        self.assertIn("GATE_STEP", txt)
+        self.assertIn("phi 1100", txt)
+
+    def test_build_refuses_without_complete_spot(self):
+        fake = self._fake([2.025], 1.1)
+        fake["floor"] = {}
+        with mock.patch.object(P, "collect", return_value=fake):
+            with self.assertRaises(SystemExit):
+                P.build(Path("unused"), dest=Path("/nonexistent/x.json"))
+
+    def test_candidate_name_is_excluded_from_stamps_and_not_loaded(self):
+        from lunarsim import dosimetry as D
+        self.assertIn("candidate", P.CANDIDATE.name)
+        self.assertNotEqual(Path(D._GCR_THINWALL_KERNEL_PERELEM).name, P.CANDIDATE.name)
+
+
 if __name__ == "__main__":
     unittest.main()

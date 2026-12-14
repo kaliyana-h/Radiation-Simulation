@@ -69,6 +69,16 @@ are also the noisiest, so add seeds there only, on both arms:
     bash runs/kernel_floor/topup.sh | tee runs/kernel_floor_topup.log
 Defaults: H/He nodes >= 4, +16 seeds, spots 90 and 180 cm. New seeds continue past
 the arm's maximum; compare then pools every seed each node has.
+
+Candidate kernel (user chose option 2, 2026-12-14): fold the measured 180 cm lift
+into a copy of the shipped kernel and print the checks:
+    .venv/bin/python paper/kernel_floor_probe.py build runs/kernel_floor
+writes lunarsim/data/gcr_thinwall_kernel_perelem_floor_candidate.json (meta.floor_lift
+records spot, seeds, rules). Probed anchors are lifted; the 50 g/cm2 anchor (beyond
+the 19 g/cm2 gate, not probed) stays exactly as shipped. Node lifts with relative SEM
+> 0.30 (near-zero low-energy doses behind thick walls) are replaced by the
+inverse-variance mean of the measured nodes. `check` re-prints the comparison from
+the committed candidate (laptop-safe: needs no runs/).
 """
 from __future__ import annotations
 
@@ -435,11 +445,46 @@ def _interp_loge(x, xs, ys):
     return ys[-1]
 
 
-def lifted_kernel(K: dict, num: dict, den: dict, heavies: bool) -> dict:
+def _regularise(L: dict, rel_max: float, stats: dict | None = None) -> dict:
+    """Replace node lifts measured worse than rel_max (relative SEM; or a zero
+    denominator) by the inverse-variance mean of the well-measured nodes of the same
+    organ/quantity, with sigma = SEM of that mean (+) the scatter of the good nodes.
+    These are the low-energy nodes behind thick walls (e.g. 9.6 +- 5.7): almost no
+    dose, but node by node they would scale the shipped R by a noise factor."""
+    out = {}
+    for o, qd in L.items():
+        out[o] = {}
+        for q, lst in qd.items():
+            good = [(l, s) for l, s in lst if l > 0 and s > 0 and s / l <= rel_max]
+            if not good:
+                out[o][q] = list(lst)
+                continue
+            w = [1.0 / (s * s) for _, s in good]
+            m = sum(wi * l for wi, (l, _) in zip(w, good)) / sum(w)
+            sm = 1.0 / math.sqrt(sum(w))
+            spread = (math.sqrt(sum(wi * (l - m) ** 2 for wi, (l, _) in zip(w, good))
+                                / sum(w)) if len(good) > 1 else 0.0)
+            new = []
+            for l, s in lst:
+                if l > 0 and s > 0 and s / l <= rel_max:
+                    new.append((l, s))
+                else:
+                    new.append((m, math.hypot(sm, spread)))
+                    if stats is not None:
+                        stats["replaced"] = stats.get("replaced", 0) + 1
+                if stats is not None:
+                    stats["nodes"] = stats.get("nodes", 0) + 1
+            out[o][q] = new
+    return out
+
+
+def lifted_kernel(K: dict, num: dict, den: dict, heavies: bool,
+                  rel_max: float | None = None, stats: dict | None = None) -> dict:
     """Copy of the shipped kernel K with, at each depth in num, H/He R scaled by
     num/den node by node (tail nodes take the top base node's lift), and if heavies,
     each heavier species given He's albedo per nucleon x A, i.e.
-    dR_X(E) = A_X * (L_He(E) - 1) * R_He(E) / 4 at the same MeV/n."""
+    dR_X(E) = A_X * (L_He(E) - 1) * R_He(E) / 4 at the same MeV/n.
+    rel_max: regularise badly measured node lifts first (see _regularise)."""
     K = copy.deepcopy(K)
     organs = [o for o, _ in config.organs_from_reference()]
     for p in K["points"]:
@@ -450,6 +495,8 @@ def lifted_kernel(K: dict, num: dict, den: dict, heavies: bool) -> dict:
         for sname in SPECIES:
             sp = p["species"][sname]
             L = _lifts(num[depth][sname], den[depth][sname], organs)
+            if rel_max is not None:
+                L = _regularise(L, rel_max, stats)
             for o in organs:
                 for q in ("D", "I"):
                     Lq = L[o][q]
@@ -495,6 +542,7 @@ def fold(K: dict | None, depths, phi: float = 400.0) -> dict:
             y = SECONDS_PER_YEAR * 1e3
             skin = next(r["doseeq_sv_s"] for r in f["rows"] if r["shell"] == "skin")
             out[ad] = {"E": f["E_sv_s"] * y, "sem": f["sem_E_sv_s"] * y, "skin": skin * y,
+                       "Qskin": _qbar(f, "skin"),
                        "E_H": f["per_species"]["H"]["E_sv_s"] * y,
                        "E_He": f["per_species"]["He"]["E_sv_s"] * y}
     return out
@@ -721,6 +769,114 @@ def topup(out: Path, spots=TOPUP_SPOTS, nodes_from: int = TOPUP_NODES_FROM,
 
 
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# BUILD (floor-lifted thin-wall kernel CANDIDATE)
+# --------------------------------------------------------------------------
+CANDIDATE = REPO_ROOT / "lunarsim" / "data" / "gcr_thinwall_kernel_perelem_floor_candidate.json"
+BUILD_SPOT = 180.0
+REL_MAX = 0.30
+
+
+def _qbar(f: dict, shell: str) -> float:
+    r = next(r for r in f["rows"] if r["shell"] == shell)
+    return r["doseeq_sv_s"] / r["absorbed_gy_s"] if r["absorbed_gy_s"] > 0 else float("nan")
+
+
+def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
+          rel_max: float = REL_MAX, dest: Path = CANDIDATE,
+          shipped: Path = SHIPPED) -> dict:
+    """Write the shipped per-element kernel with the measured floor lift folded in at
+    every probed anchor (H/He node by node from the `spot` arm pair, heavies at He's
+    albedo per nucleon unless heavies=False; badly measured node lifts regularised).
+    Anchors the probe did not cover (50 g/cm2, beyond the 19 g/cm2 gate) are left
+    exactly as shipped. Writes a CANDIDATE file only; the shipped kernel is read."""
+    import datetime
+    from lunarsim import dosimetry as D
+    res = collect(out)
+    probe = res["probe"]
+    if spot not in res["floor"] or spot not in res["nofloor"]:
+        raise SystemExit(f"spot {spot:g} cm: floor and no-floor arms not both complete "
+                         f"({', '.join(res['incomplete']) or 'not in probe'})")
+    K = json.loads(Path(shipped).read_text())
+    stats: dict = {}
+    C = lifted_kernel(K, res["floor"][spot], res["nofloor"][spot], heavies, rel_max, stats)
+    lifted = sorted(float(a) for a in res["floor"][spot])
+    untouched = sorted(float(p["wall_gcm2"]) for p in K["points"]
+                       if float(p["wall_gcm2"]) not in res["floor"][spot])
+    mf = json.loads((out / arm_name(True, spot) / "manifest.json").read_text())
+    mn = json.loads((out / arm_name(False, spot) / "manifest.json").read_text())
+    C["meta"]["floor_lift"] = {
+        "status": "CANDIDATE",
+        "source": "paper/kernel_floor_probe.py build",
+        "probe_dir": str(out), "spot_cm": spot, "floor_top_below_centre_cm": probe["floor_cm"],
+        "regolith": "mare 3-layer (lunar_environment.txt profile)",
+        "species_measured": list(SPECIES), "heavies": "He albedo per nucleon x A" if heavies
+        else "untouched",
+        "anchors_lifted_gcm2": lifted, "anchors_untouched_gcm2": untouched,
+        "seeds": {"floor": mf.get("seeds_max", mf["seeds"]),
+                  "nofloor": mn.get("seeds_max", mn["seeds"]),
+                  "topups": mf.get("topups", [])},
+        "regularise_rel_max": rel_max,
+        "regularised_nodes": f"{stats.get('replaced', 0)}/{stats.get('nodes', 0)}",
+        "tail_rule": "nodes above the top measured node (>6 GeV/n) take its lift",
+        "provenance": D.provenance(engine="kernel_floor_probe"),
+        "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+        "note": ("Regolith albedo lift: R_floor = R_shipped x (floor/no-floor) at the same "
+                 "spot and histories. Measured on a finite lit disc, so it errs LOW (cosine "
+                 "model: the 180 cm disc carries ~0.84 of an infinite ground; pooled fit "
+                 "+12+-3% infinite vs +10% at 180). TARGET-BLIND: no flood or OLTARIS number "
+                 "used; CAL untouched."),
+    }
+    C["meta"]["description"] = ("CANDIDATE floor-lifted " + C["meta"]["description"])
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(C, indent=1))
+    print(f"wrote {dest}  (lift from the {spot:g} cm arms; anchors lifted {lifted}, "
+          f"untouched {untouched}; regularised {stats.get('replaced', 0)}/"
+          f"{stats.get('nodes', 0)} node lifts at rel SEM > {rel_max:g})")
+    check(dest, shipped)
+    return C
+
+
+def check(cand: Path = CANDIDATE, shipped: Path = SHIPPED) -> dict:
+    """Candidate vs shipped fold: E, skin and Q-bar at the anchors and the 19 g/cm2
+    gate, at solar min and max, the untouched anchors' closure, and GATE_STEP."""
+    from lunarsim import headline_context as HC
+    C = json.loads(Path(cand).read_text())
+    K = json.loads(Path(shipped).read_text())
+    fl = C["meta"].get("floor_lift", {})
+    lifted = [float(a) for a in fl.get("anchors_lifted_gcm2", [])]
+    depths = sorted(set(lifted) | {19.0})
+    out = {}
+    for phi in (400.0, 1100.0):
+        a, b = fold(K, depths, phi), fold(C, depths, phi)
+        out[phi] = (a, b)
+        print(f"\nphi {phi:g} MV   candidate / shipped")
+        print(f"{'g/cm2':>6} {'ship E':>7} {'cand E':>7} {'E':>6} {'+-':>5} {'skin':>6} "
+              f"{'Qskin':>6} {'H':>6} {'He':>6}")
+        for ad in depths:
+            x, y = a[ad], b[ad]
+            print(f"{ad:6g} {x['E']:7.1f} {y['E']:7.1f} {y['E'] / x['E']:6.3f} "
+                  f"{y['sem'] / x['E']:5.3f} {y['skin'] / x['skin']:6.3f} "
+                  f"{y['Qskin'] / x['Qskin']:6.3f} {y['E_H'] / x['E_H']:6.3f} "
+                  f"{y['E_He'] / x['E_He']:6.3f}")
+    bad = []
+    pk = {float(p["wall_gcm2"]): p for p in K["points"]}
+    for p in C["points"]:
+        w = float(p["wall_gcm2"])
+        if w not in lifted and p["species"] != pk[w]["species"]:
+            bad.append(w)
+    print("\nuntouched anchors identical to shipped: " +
+          ("yes" if not bad else f"NO, changed at {bad}"))
+    g = float(getattr(HC, "GATE_STEP", float("nan")))
+    a, b = out[400.0]
+    print(f"E@19 (phi 400): shipped {a[19.0]['E']:.1f} -> candidate {b[19.0]['E']:.1f}; "
+          f"GATE_STEP {g:.3f} -> {g * a[19.0]['E'] / b[19.0]['E']:.3f} if promoted "
+          "(same flood numerator)")
+    print("CANDIDATE: shipped kernel, CAL and flood untouched; promotion is the user's call.")
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -742,6 +898,14 @@ def main(argv=None) -> int:
     pt.add_argument("--nodes-from", type=int, default=TOPUP_NODES_FROM)
     pt.add_argument("--extra", type=int, default=TOPUP_EXTRA)
     pt.add_argument("--threads", type=int, default=1)
+    pb = sub.add_parser("build")
+    pb.add_argument("out", type=Path)
+    pb.add_argument("--spot", type=float, default=BUILD_SPOT)
+    pb.add_argument("--no-heavies", action="store_true")
+    pb.add_argument("--rel-max", type=float, default=REL_MAX)
+    pb.add_argument("--dest", type=Path, default=CANDIDATE)
+    pk = sub.add_parser("check")
+    pk.add_argument("--cand", type=Path, default=CANDIDATE)
     pc = sub.add_parser("compare")
     pc.add_argument("out", type=Path)
     pc.add_argument("--phi", type=float, default=400.0)
@@ -750,6 +914,10 @@ def main(argv=None) -> int:
         emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads)
     elif a.cmd == "estimate":
         estimate(a.out, a.nproc)
+    elif a.cmd == "build":
+        build(a.out, a.spot, not a.no_heavies, a.rel_max, a.dest)
+    elif a.cmd == "check":
+        check(a.cand)
     elif a.cmd == "topup":
         topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
     else:
