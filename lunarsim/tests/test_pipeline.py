@@ -1423,12 +1423,12 @@ class TestCombinedThinWallRender(unittest.TestCase):
 
     def test_report_carries_confidence_band(self):
         """The downloadable report labels the GCR headline with the advisory
-        confidence band. A 2 g/cm^2 dome is the thin-wall (optimistic) regime.
+        confidence band. A 2 g/cm^2 dome is the thin-wall kernel regime.
         (The band is report-only; it is deliberately NOT shown on the GUI.)"""
         spec = HabitatSpec(name="d", shape="dome", inner_radius_cm=750.0,
                            walls=[WallLayer("aluminium", 0.75)])   # ~2.03 g/cm^2
         _bar, _st, _metrics, _an, _dis, report, _ov = self._poll_with(spec)
-        self.assertIn("Confidence: MEDIUM (thin-wall (optimistic))", report)
+        self.assertIn("Confidence: MEDIUM (thin-wall kernel)", report)
 
     def test_report_and_card_carry_systematic_band(self):
         """The report carries the model-spread band and the provenance stamp; the
@@ -1536,10 +1536,18 @@ class TestArealDensityConfidence(unittest.TestCase):
     def test_thick_wall_is_high_confidence(self):
         self.assertEqual(dosimetry.areal_density_confidence(54.0)["level"], "high")
 
-    def test_thin_wall_is_medium_and_flagged_optimistic(self):
+    def test_thin_wall_is_medium_and_mentions_floor_albedo(self):
+        # 2026-12-14 floor lift: the kernel is no longer optimistic (~1.0x
+        # OLTARIS at 10 g/cm2), so the band must not call it that any more.
         band = dosimetry.areal_density_confidence(8.0)
         self.assertEqual(band["level"], "medium")
-        self.assertIn("optimistic", band["message"].lower())
+        self.assertNotIn("optimistic", band["message"].lower())
+        self.assertIn("albedo", band["message"].lower())
+
+    def test_gate_band_reports_small_step(self):
+        msg = dosimetry.areal_density_confidence(19.0)["message"]
+        self.assertNotIn("1.2x", msg)
+        self.assertIn("4%", msg)
 
     def test_gate_band_is_low_confidence(self):
         for ad in (13.0, 19.0, 25.0, 39.0):

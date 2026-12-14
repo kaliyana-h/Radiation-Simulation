@@ -1563,10 +1563,11 @@ def areal_density_confidence(ad_gcm2: float) -> dict:
                        protons, and published codes span ~210-320 mSv/yr there.
                        (The pre-2026-10-27 "~1.1x OLTARIS" agreement came from a
                        compensating pin+heavy-ion pair, now removed.)
-      * ad <= 12    -> MEDIUM: thin-wall kernel regime, close but OPTIMISTIC
+      * ad <= 12    -> MEDIUM: thin-wall kernel regime. 2026-12-14 floor lift:
+                       E@10 197.9 -> 230.4 = ~1.0x OLTARIS-Al (was OPTIMISTIC,
                        (per-element kernel E ~198 mSv/yr = ~0.87x of OLTARIS-Al
                        ~228 at 10 g/cm^2, after the 2026-11-05 20 GeV/n tail
-                       promotion) -- may under-warn.
+                       promotion; may under-warn -- superseded by the floor lift).
       * 12 < ad < 40 -> LOW: straddles the 19 g/cm^2 kernel/flood handoff. The
                        kernel side is measured (E 176.5 = ~0.8x OLTARIS at the
                        gate after the tail promotion; <Q> 2.16 continuous with OLTARIS deep, paper.
@@ -1594,17 +1595,20 @@ def areal_density_confidence(ad_gcm2: float) -> dict:
                             "spectra; the remaining uncertainty is the ~±20% spread "
                             "between published transport codes at this depth.")}
     if ad_gcm2 <= 12.0:
-        return {"level": "medium", "label": "thin-wall (optimistic)",
-                "message": ("Thin-wall kernel regime: reasonably close to OLTARIS "
-                            "but OPTIMISTIC (~0.85-0.9x at 10 g/cm^2), so the true dose "
-                            "may be somewhat higher than shown.")}
+        return {"level": "medium", "label": "thin-wall kernel",
+                "message": ("Thin-wall kernel regime, now including the regolith "
+                            "ground albedo (measured 2026-12-14): about 1.0x OLTARIS "
+                            "at 10 g/cm^2. The remaining uncertainty is the spread "
+                            "between transport codes in the quality factor behind "
+                            "thin walls and the kernel's Monte Carlo statistics "
+                            "(about ±6-9%).")}
     return {"level": "low", "label": "crossover band",
             "message": ("Areal density straddles the ~19 g/cm^2 hand-off "
                         "between the thin-wall and thick-wall dose engines -- "
                         "the least-certain band. Near the hand-off the thin-wall "
-                        "engine reads ~0.8x OLTARIS (optimistic) while the "
-                        "thick-wall engine reads ~0.9-1.0x, so the number jumps "
-                        "up ~1.2x across the hand-off. Treat as indicative; a "
+                        "engine (ground albedo included) reads ~0.95x OLTARIS and "
+                        "the thick-wall engine ~0.9-1.0x, so the number steps up "
+                        "only ~4% across the hand-off. Treat as indicative; a "
                         "clearly thicker or thinner wall gives a firmer number.")}
 
 
