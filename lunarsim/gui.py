@@ -2034,11 +2034,24 @@ def _score_card(score, rel_txt, assessment, qf_label=None, cmp_line=None,
                                else assessment, k, n, note)
                  for k, n, note, basis in standards]
     if size_note:
-        note_colour, note_text = size_note
-        children.append(html.Div("⚠ " + note_text, style={
-            "color": note_colour, "fontSize": "11px", "fontWeight": 600,
-            "marginTop": "8px", "lineHeight": "1.35"}))
+        children.append(_card_note(size_note))
     return html.Div(style=style, children=children)
+
+
+def _card_note(size_note):
+    """Score-card advisory. (colour, text) prints the text; (colour, text, brief)
+    prints only the brief tag, full text on hover (thin-wall caveats, kept short so
+    the card stays uncluttered; the Dose Analysis tab carries the full caveat)."""
+    colour, text = size_note[0], size_note[1]
+    brief = size_note[2] if len(size_note) > 2 else None
+    if brief:
+        return html.Div("⚠ " + brief + " ⓘ", title=text, style={
+            "color": colour, "fontSize": "10.5px", "fontWeight": 600,
+            "marginTop": "8px", "cursor": "help",
+            "textDecoration": "underline dotted"})
+    return html.Div("⚠ " + text, style={
+        "color": colour, "fontSize": "11px", "fontWeight": 600,
+        "marginTop": "8px", "lineHeight": "1.35"})
 
 
 def _size_note(spec):
@@ -2369,6 +2382,11 @@ def _thinwall_size_note(calibrated, horizon_deg=0.0, floor_lift=None):
     return ("#d29922", " ".join(parts)) if parts else None
 
 
+def _brief(note, tag):
+    """Attach a short card tag to a (colour, text) note (None passes through)."""
+    return None if note is None else (note[0], note[1], tag)
+
+
 def _thinwall_note(calibrated):
     """(colour, text) banner explaining the thin-wall regime; amber + 'indicative'
     when no shipped kernel covers the column (dosimetry._gcr_thinwall_calibrated)."""
@@ -2447,16 +2465,13 @@ def _suit_score_card(a, rel_txt, context=None, size_note=None):
         "color": MUTED, "fontSize": "11px", "marginTop": "8px",
         "lineHeight": "1.35"}))
     if size_note:
-        note_colour, note_text = size_note
-        children.append(html.Div("⚠ " + note_text, style={
-            "color": note_colour, "fontSize": "11px", "fontWeight": 600,
-            "marginTop": "8px", "lineHeight": "1.35"}))
+        children.append(_card_note(size_note))
     return html.Div(style=style, children=children)
 
 
 def _suit_metric_cards(a, job, calibrated):
-    size_note = _thinwall_size_note(calibrated, _job_horizon(job),
-                                    gcr_floor_lift(job.spec))
+    size_note = _brief(_thinwall_size_note(calibrated, _job_horizon(job),
+                                           gcr_floor_lift(job.spec)), "indicative")
     ad = job.spec.areal_density_gcm2()
     return [
         _suit_score_card(a, _gcr_pm(a.rel_err, a, brief=True),
@@ -2477,6 +2492,8 @@ def _suit_analysis_body(a, job, calibrated):
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
     if calibrated and floor == "transferred":
         calib_note = "  ⚠ ground albedo transferred from Al, indicative"
+    if _job_horizon(job) > 0:
+        calib_note += "  ⚠ site horizon applied analytically, indicative"
     return [
         _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
             f"{_per_hour_msv(a):.4f} mSv/h{_gcr_pm(a.rel_err, a)}"),
@@ -2508,8 +2525,8 @@ def _thinwall_metric_cards(a, job, calibrated):
     banner = _footprint_banner(job.spec)
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
-    size_note = _thinwall_size_note(calibrated, _job_horizon(job),
-                                    gcr_floor_lift(job.spec))
+    size_note = _brief(_thinwall_size_note(calibrated, _job_horizon(job),
+                                           gcr_floor_lift(job.spec)), "indicative")
     return ([banner] if banner else []) + [
         _score_card(a.annual_msv, rel_txt, a,
                     qf_label="ICRP-60 Q(L) · thin-wall phantom-matched",
@@ -2539,6 +2556,8 @@ def _thinwall_analysis_body(a, job, calibrated):
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
     if calibrated and floor == "transferred":
         calib_note = "  ⚠ ground albedo transferred from Al, indicative"
+    if _job_horizon(job) > 0:
+        calib_note += "  ⚠ site horizon applied analytically, indicative"
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
@@ -2597,11 +2616,9 @@ def _spe_score_card(a):
             html.Span(f"{a.unit} / event{rel}", style={"color": INK, "fontSize": "14px"})]),
         html.Div(verdict_line, style={
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
+        # Skin and effective-dose detail lives in the Dose Analysis tab; the card
+        # only keeps a skin line when the skin dose is OVER its 30-day limit.
         *_spe_skin_card_lines(a),
-        html.Div(f"effective dose {a.effective_msv:.0f} mSv (NASA Q) · counts toward "
-                 "the career limit"
-                 if a.effective_msv is not None else "",
-                 style={"color": MUTED, "fontSize": "11px", "marginTop": "2px"}),
     ])
 
 
@@ -2615,14 +2632,17 @@ def _skin_ge(a):
 
 
 def _spe_skin_card_lines(a):
-    """Score-card skin lines: most-exposed skin vs the 1500 mGy-Eq limit (with a
-    tooltip defining it), then the body average; body average alone where the
-    most-exposed factor was not measured."""
+    """Score-card skin warning, shown ONLY when skin is over the 1500 mGy-Eq 30-day
+    limit (most-exposed, with tooltip, then body average; body average alone where
+    the most-exposed factor was not measured). Within the limit the card stays
+    clean and the skin / effective-dose detail lives in the Dose Analysis tab."""
     if a.skin_mgy_eq is None:
         return []
     lim = DOSE_LIMITS_MSV["nasa_30day_skin"]
     frac = a.skin_fraction_of_limit()
-    warn = "⚠ " if frac is not None and frac > 1.0 else ""
+    if frac is None or frac <= 1.0:
+        return []                     # within the limit: detail in Dose Analysis only
+    warn = "⚠ "
     st = {"color": MUTED, "fontSize": "11px", "marginTop": "4px"}
     if a.skin_max_mgy_eq is None:
         note, loud = _spe_skin_note(a)

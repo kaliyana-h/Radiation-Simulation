@@ -145,7 +145,13 @@ class Assessment(unittest.TestCase):
         self.assertAlmostEqual(f, 2.01 + (1.99 - 2.01) * (w - 5.0) / 5.0)
         self.assertAlmostEqual(a.skin_max_factor, f)
         self.assertAlmostEqual(a.skin_max_mgy_eq, f * a.skin_mgy_eq)
-        self.assertIn("most-exposed area", str(gui._spe_score_card(a)))
+        self.assertIn("most-exposed area", str(gui._spe_analysis_body(a, None)))
+        # within the limit the score card stays clean (detail in Dose Analysis)
+        self.assertLess(a.skin_fraction_of_limit(), 1.0)
+        card = str(gui._spe_score_card(a))
+        self.assertNotIn("most-exposed", card)
+        self.assertNotIn("body average", card)
+        self.assertNotIn("effective dose", card)
         # bare row shared with Al (no wall, same transport); poly below Al at depth
         for ev in ("feb1956", "oct1989", "aug1972"):
             self.assertEqual(d.SKIN_MAX_FACTOR["polyethylene"][ev][0],
@@ -158,9 +164,9 @@ class Assessment(unittest.TestCase):
         a.skin_max_factor = None                           # as for a material with no row
         self.assertIsNone(a.skin_max_mgy_eq)
         self.assertAlmostEqual(a.skin_limit_mgy_eq, a.skin_mgy_eq)
-        card = str(gui._spe_score_card(a))
-        self.assertIn("skin, body average", card)
-        self.assertIn("not measured", card)
+        body = str(gui._spe_analysis_body(a, None))
+        self.assertIn("body average", body)
+        self.assertIn("not measured", body)
 
 
 class Gui(unittest.TestCase):
