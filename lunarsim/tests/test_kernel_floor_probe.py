@@ -295,6 +295,28 @@ class Build(unittest.TestCase):
         self.assertGreater(R[2][1], 1 / math.sqrt(w1 + w2))         # spread added
         self.assertEqual(st, {"replaced": 2, "nodes": 4})
 
+    def test_regularise_uses_pooled_lift_at_same_node(self):
+        # the first PC build: a small organ with ONE good node (2.02) must not
+        # have that value copied to every node; bad nodes take the pooled lift
+        # at the same energy, and a bad pooled node the pooled good-node mean
+        L = {"core": {"I": [(5.0, 4.0), (2.02, 0.5), (0.4, 0.3), (1.0, 0.0)]}}
+        pooled = {"I": [(1.05, 0.03), (1.10, 0.04), (1.20, 0.05), (3.0, 2.0)]}
+        st = {}
+        R = P._regularise(L, 0.30, st, pooled)["core"]["I"]
+        self.assertEqual(R[0], pooled["I"][0])
+        self.assertEqual(R[1], (2.02, 0.5))                          # good, kept
+        self.assertEqual(R[2], pooled["I"][2])
+        m, _ = P._ivmean(pooled["I"][:3])
+        self.assertAlmostEqual(R[3][0], m)                           # pooled bad too
+        self.assertEqual(st, {"replaced": 3, "nodes": 4})
+
+    def test_node_lifts_absorbed_quantity(self):
+        arm = _arm_from_ship([10.0])[10.0]["H"]
+        lifted = _arm_from_ship([10.0], 1.2)[10.0]["H"]
+        for q in ("D", "I"):
+            for l, _ in P.node_lifts(lifted, arm, q):
+                self.assertAlmostEqual(l, 1.2)
+
     def _fake(self, depths, scale):
         return {"probe": {"anchors": depths, "spots": [180.0], "floor_cm": 30.0},
                 "nofloor": {180.0: _arm_from_ship(depths)},

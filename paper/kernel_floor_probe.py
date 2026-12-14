@@ -445,32 +445,53 @@ def _interp_loge(x, xs, ys):
     return ys[-1]
 
 
-def _regularise(L: dict, rel_max: float, stats: dict | None = None) -> dict:
+def _ok(l: float, s: float, rel_max: float) -> bool:
+    return l > 0 and s > 0 and s / l <= rel_max
+
+
+def _ivmean(good: list) -> tuple:
+    """Inverse-variance mean of [(L, sL)], sigma = SEM (+) weighted scatter."""
+    w = [1.0 / (s * s) for _, s in good]
+    m = sum(wi * l for wi, (l, _) in zip(w, good)) / sum(w)
+    sm = 1.0 / math.sqrt(sum(w))
+    spread = (math.sqrt(sum(wi * (l - m) ** 2 for wi, (l, _) in zip(w, good)) / sum(w))
+              if len(good) > 1 else 0.0)
+    return m, math.hypot(sm, spread)
+
+
+def _regularise(L: dict, rel_max: float, stats: dict | None = None,
+                pooled: dict | None = None) -> dict:
     """Replace node lifts measured worse than rel_max (relative SEM; or a zero
-    denominator) by the inverse-variance mean of the well-measured nodes of the same
-    organ/quantity, with sigma = SEM of that mean (+) the scatter of the good nodes.
-    These are the low-energy nodes behind thick walls (e.g. 9.6 +- 5.7): almost no
-    dose, but node by node they would scale the shipped R by a noise factor."""
+    denominator).
+
+    With pooled ({q: [(L, sL) per node]}, the wT-weighted lift over all organs), a
+    bad organ node takes the POOLED lift at the SAME node (same energy), or, if that
+    is also badly measured, the inverse-variance mean of the well-measured pooled
+    nodes. This keeps the energy dependence of the albedo and never lets one noisy
+    node of a small organ stand in for all of them (first PC build: core, wT 0.32,
+    had a single good node, 2.02 at 20 g/cm2 / 0.57 at 2.025, copied to every node).
+    Without pooled: inverse-variance mean of the organ's own good nodes."""
+    fallback = {}
+    if pooled is not None:
+        for q, lst in pooled.items():
+            good = [(l, s) for l, s in lst if _ok(l, s, rel_max)]
+            mean = _ivmean(good) if good else None
+            fallback[q] = [(l, s) if _ok(l, s, rel_max) else mean for l, s in lst]
     out = {}
     for o, qd in L.items():
         out[o] = {}
         for q, lst in qd.items():
-            good = [(l, s) for l, s in lst if l > 0 and s > 0 and s / l <= rel_max]
-            if not good:
-                out[o][q] = list(lst)
-                continue
-            w = [1.0 / (s * s) for _, s in good]
-            m = sum(wi * l for wi, (l, _) in zip(w, good)) / sum(w)
-            sm = 1.0 / math.sqrt(sum(w))
-            spread = (math.sqrt(sum(wi * (l - m) ** 2 for wi, (l, _) in zip(w, good))
-                                / sum(w)) if len(good) > 1 else 0.0)
+            good = [(l, s) for l, s in lst if _ok(l, s, rel_max)]
+            own = _ivmean(good) if good else None
             new = []
-            for l, s in lst:
-                if l > 0 and s > 0 and s / l <= rel_max:
+            for j, (l, s) in enumerate(lst):
+                if _ok(l, s, rel_max):
                     new.append((l, s))
                 else:
-                    new.append((m, math.hypot(sm, spread)))
-                    if stats is not None:
+                    fb = fallback.get(q)
+                    rep = (fb[j] if fb is not None and j < len(fb) else None) or own
+                    new.append(rep if rep is not None else (l, s))
+                    if stats is not None and rep is not None:
                         stats["replaced"] = stats.get("replaced", 0) + 1
                 if stats is not None:
                     stats["nodes"] = stats.get("nodes", 0) + 1
@@ -496,7 +517,9 @@ def lifted_kernel(K: dict, num: dict, den: dict, heavies: bool,
             sp = p["species"][sname]
             L = _lifts(num[depth][sname], den[depth][sname], organs)
             if rel_max is not None:
-                L = _regularise(L, rel_max, stats)
+                pooled = {q: node_lifts(num[depth][sname], den[depth][sname], q)
+                          for q in ("D", "I")}
+                L = _regularise(L, rel_max, stats, pooled)
             for o in organs:
                 for q in ("D", "I"):
                     Lq = L[o][q]
@@ -571,15 +594,16 @@ def cosine_share(h: float, s: float) -> float:
     return 1.0 - h / math.sqrt(h * h + s * s)
 
 
-def node_lifts(num: dict, den: dict) -> list:
-    """[(L, sL)] per base node: wT-weighted dose-equivalent floor/no-floor ratio."""
+def node_lifts(num: dict, den: dict, q: str = "I") -> list:
+    """[(L, sL)] per base node: wT-weighted floor/no-floor ratio of quantity q
+    (I = dose equivalent, D = absorbed)."""
     organs = config.organs_from_reference()
     out = []
     for j in range(len(num["R"][organs[0][0]]["I"])):
-        a = sum(w * num["R"][o]["I"][j] for o, w in organs)
-        b = sum(w * den["R"][o]["I"][j] for o, w in organs)
-        sa = math.sqrt(sum((w * num["Rsem"][o]["I"][j]) ** 2 for o, w in organs))
-        sb = math.sqrt(sum((w * den["Rsem"][o]["I"][j]) ** 2 for o, w in organs))
+        a = sum(w * num["R"][o][q][j] for o, w in organs)
+        b = sum(w * den["R"][o][q][j] for o, w in organs)
+        sa = math.sqrt(sum((w * num["Rsem"][o][q][j]) ** 2 for o, w in organs))
+        sb = math.sqrt(sum((w * den["Rsem"][o][q][j]) ** 2 for o, w in organs))
         out.append(_ratio(a, b, sa, sb))
     return out
 
@@ -817,6 +841,9 @@ def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
                   "nofloor": mn.get("seeds_max", mn["seeds"]),
                   "topups": mf.get("topups", [])},
         "regularise_rel_max": rel_max,
+        "regularise_method": ("bad organ node -> wT-pooled-over-organs lift at the same "
+                              "node; if that is bad too, inverse-variance mean of the good "
+                              "pooled nodes"),
         "regularised_nodes": f"{stats.get('replaced', 0)}/{stats.get('nodes', 0)}",
         "tail_rule": "nodes above the top measured node (>6 GeV/n) take its lift",
         "provenance": D.provenance(engine="kernel_floor_probe"),
@@ -834,6 +861,13 @@ def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
     print(f"wrote {dest}  (lift from the {spot:g} cm arms; anchors lifted {lifted}, "
           f"untouched {untouched}; regularised {stats.get('replaced', 0)}/"
           f"{stats.get('nodes', 0)} node lifts at rel SEM > {rel_max:g})")
+    raw = lifted_kernel(K, res["floor"][spot], res["nofloor"][spot], heavies)
+    a, b, r = (fold(X, lifted, 400.0) for X in (K, C, raw))
+    print("\nsmoothing check, phi 400 (E / shipped): unsmoothed lift (= compare 'hi') vs "
+          "candidate; they should agree within the +- of the compare table")
+    for ad in lifted:
+        print(f"  {ad:6g} g/cm2: unsmoothed {r[ad]['E'] / a[ad]['E']:.3f}   "
+              f"candidate {b[ad]['E'] / a[ad]['E']:.3f}")
     check(dest, shipped)
     return C
 
