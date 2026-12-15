@@ -40,7 +40,8 @@ sits below the floor top; in vacuum with parallel beams the stand-off changes
 nothing else. The no-floor arm keeps production's 200 cm, so at 45 cm it is
 byte-identical to the shipped kernel's own runs.
 
-compare folds the measured lift into the SHIPPED kernel (lift x shipped R, node by
+compare folds the measured lift into the material's NO-FLOOR kernel (the *_prefloor.json
+baseline; lifting the promoted kernel would count the floor twice) (lift x R, node by
 node; the >6 GeV/n tail nodes take the top node's lift) at the probed anchors:
   lo = H/He lifted only (heavies untouched)                -> LOWER bracket
   hi = also heavies, at He's albedo per nucleon x A          -> UPPER bracket
@@ -73,6 +74,20 @@ the arm's maximum; compare then pools every seed each node has.
 Candidate kernel (user chose option 2, 2026-12-14): fold the measured 180 cm lift
 into a copy of the shipped kernel and print the checks:
     .venv/bin/python paper/kernel_floor_probe.py build runs/kernel_floor
+
+Option B (2026-12-15): poly / EVA measure their OWN floor lift instead of the
+transferred Al one. --material picks the profile (PROFILES): sub-gate wall anchors
+only (poly 2.025/10, EVA 0.5/1.0), 180 cm spot; the bare 0 point (and poly's 50)
+is copied from the shipped material kernel. collect / topup / compare / build read
+the material from probe.json:
+    .venv/bin/python paper/kernel_floor_probe.py emit --material evasuit --out runs/kernel_floor_eva
+    bash runs/kernel_floor_eva/run_all.sh | tee runs/kernel_floor_eva.log
+    .venv/bin/python paper/kernel_floor_probe.py topup runs/kernel_floor_eva
+    bash runs/kernel_floor_eva/topup.sh | tee runs/kernel_floor_eva_topup.log
+    .venv/bin/python paper/kernel_floor_probe.py build runs/kernel_floor_eva
+(same with --material polyethylene --out runs/kernel_floor_poly). build writes
+*_poly_floor_candidate.json / *_eva_floor_candidate.json and prints measured vs
+transferred lift; promotion stays the user's call.
 writes lunarsim/data/gcr_thinwall_kernel_perelem_floor_candidate.json (meta.floor_lift
 records spot, seeds, rules). Probed anchors are lifted; the 50 g/cm2 anchor (beyond
 the 19 g/cm2 gate, not probed) stays exactly as shipped. Node lifts with relative SEM
@@ -125,6 +140,23 @@ MARE_FRACTIONS = "8 0.4184 0.0026 0.0585 0.0604 0.1885 0.0773 0.0569 0.1374"
 # --------------------------------------------------------------------------
 # geometry helpers
 # --------------------------------------------------------------------------
+def use_material(name: str) -> str:
+    """Point the probe at a wall material (aluminium / polyethylene / evasuit); returns
+    the previous one. The run names, shell radii and collect all follow MATERIAL."""
+    global MATERIAL
+    if name not in config.MATERIALS:
+        raise SystemExit(f"unknown material {name!r}")
+    prev, MATERIAL = MATERIAL, name
+    return prev
+
+
+def _probe_json(out: Path) -> dict:
+    """probe.json, with the probe's material switched on (old Al probes have no key)."""
+    probe = json.loads((Path(out) / "probe.json").read_text())
+    use_material(probe.get("material", "aluminium"))
+    return probe
+
+
 def histories(spot: float, exp: float = HIST_EXP) -> int:
     return max(1, round(BASE_HISTORIES * (spot / BASE_SPOT_CM) ** exp))
 
@@ -303,9 +335,16 @@ def _write_pilot(out: Path, spot: float, depth: float) -> None:
     p.chmod(0o755)
 
 
-def emit(out: Path, anchors=ANCHORS, spots=SPOTS, seeds: int = SEEDS,
-         floor_cm: float = FLOOR_CM, exp: float = HIST_EXP, threads: int = 1) -> dict:
-    spots = sorted(float(s) for s in spots)
+def emit(out: Path, anchors=None, spots=None, seeds: int = SEEDS,
+         floor_cm: float = FLOOR_CM, exp: float = HIST_EXP, threads: int = 1,
+         material: str = "aluminium") -> dict:
+    use_material(material)
+    prof = PROFILES[material]
+    anchors = [float(a) for a in (anchors if anchors is not None else prof["anchors"])]
+    missing = [a for a in anchors if a not in _kernel_anchors(prof["baseline"])]
+    if missing:
+        raise SystemExit(f"anchors {missing} are not points of {prof['baseline'].name}")
+    spots = sorted(float(s) for s in (spots if spots is not None else prof["spots"]))
     for depth in anchors:
         if shell_r_out_cm(depth) >= min(spots):
             raise SystemExit(f"shell R_out {shell_r_out_cm(depth):.1f} cm >= "
@@ -328,12 +367,13 @@ def emit(out: Path, anchors=ANCHORS, spots=SPOTS, seeds: int = SEEDS,
                    + "".join(f'bash "$here/{a}/run_all.sh"\n' for a in order))
     top.chmod(0o755)
     (out / "probe.json").write_text(json.dumps(
-        {"anchors": list(anchors), "spots": spots, "seeds": seeds, "floor_cm": floor_cm,
+        {"material": material, "anchors": list(anchors), "spots": spots, "seeds": seeds,
+         "floor_cm": floor_cm,
          "hist_exp": exp, "species": list(SPECIES), "arms": order}, indent=2))
     _write_pilot(out, spots[-1], 2.025 if 2.025 in anchors else anchors[0])
     print(f"kernel floor probe -> {out}")
     print(f"  floor top {floor_cm:g} cm below phantom centre, anchors "
-          f"{', '.join(f'{a:g}' for a in anchors)} g/cm2 Al, {seeds} seeds, H/He")
+          f"{', '.join(f'{a:g}' for a in anchors)} g/cm2 {material}, {seeds} seeds, H/He")
     for a in order:
         m = json.loads((out / a / "manifest.json").read_text())
         print(f"  {a:14s} {n[a]:5d} runs  hist {m['histories']:3d}  stand-off "
@@ -347,7 +387,7 @@ def emit(out: Path, anchors=ANCHORS, spots=SPOTS, seeds: int = SEEDS,
 # --------------------------------------------------------------------------
 def estimate(out: Path, nproc: int | None = None) -> float:
     import os
-    probe = json.loads((out / "probe.json").read_text())
+    probe = _probe_json(out)
     t_file = out / "pilot_times.txt"
     times = {}
     for row in t_file.read_text().splitlines():
@@ -401,7 +441,7 @@ def collect_arm(d: Path) -> dict | None:
 
 
 def collect(out: Path) -> dict:
-    probe = json.loads((out / "probe.json").read_text())
+    probe = _probe_json(out)
     res = {"probe": probe, "nofloor": {}, "floor": {}, "incomplete": []}
     for spot in probe["spots"]:
         for floor in (False, True):
@@ -627,18 +667,23 @@ def node_table(res: dict, spots, anchors) -> None:
                 print(f"    {sp:2} s={s:<4g} mean {m:5.3f} | {cells}")
 
 
-def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
+def compare(out: Path, phi: float = 400.0, baseline: Path | None = None) -> dict:
+    """Lift against the material's no-floor (pre-floor) kernel: `ship` below is that
+    baseline, so a promoted kernel is never lifted twice."""
     from lunarsim import headline_context as HC
     res = collect(out)
     probe = res["probe"]
+    use_material(probe.get("material", "aluminium"))
+    prof = PROFILES[MATERIAL]
     anchors = [float(a) for a in probe["anchors"]]
     h = float(probe["floor_cm"])
-    K = json.loads(Path(shipped).read_text())
+    K = json.loads(Path(baseline or prof["baseline"]).read_text())
     if res["incomplete"]:
         print("incomplete arms (skipped): " + ", ".join(res["incomplete"]))
-    ship = fold(None, anchors, phi)
-    print(f"\nkernel floor probe, Al shell, phi {phi:g} MV, floor top {h:g} cm below "
-          "the phantom centre (E, skin mSv/yr)")
+    ship = fold(K, anchors, phi)
+    print(f"\nkernel floor probe, {MATERIAL} shell, phi {phi:g} MV, floor top {h:g} cm "
+          "below the phantom centre (E, skin mSv/yr); 'ship' = the no-floor kernel "
+          f"{Path(baseline or prof['baseline']).name}")
 
     nf = res["nofloor"]
     if nf:
@@ -694,17 +739,15 @@ def compare(out: Path, phi: float = 400.0, shipped: Path = SHIPPED) -> dict:
           " likely drew high (or the ground is not cosine-like).")
 
     g = float(getattr(HC, "GATE_STEP", float("nan")))
-    if 10.0 in anchors and 20.0 in anchors:
+    if MATERIAL == "aluminium" and 10.0 in anchors and 20.0 in anchors:
         lo, hi = rows[smax]
         f19 = {k: fold(lifted_kernel(K, res["floor"][smax], nf[smax], k == "hi"),
                        [19.0], phi)[19.0]["E"] for k in ("lo", "hi")}
-        e19 = fold(None, [19.0], phi)[19.0]["E"]
+        e19 = fold(json.loads(SHIPPED.read_text()), [19.0], phi)[19.0]["E"]
         print(f"\nE@19 (10 & 20 anchors lifted, {smax:g} cm spot): shipped {e19:.1f} -> "
               f"lo {f19['lo']:.1f} / hi {f19['hi']:.1f}")
         print(f"GATE_STEP {g:.3f} -> lo {g * e19 / f19['lo']:.3f} / hi "
-              f"{g * e19 / f19['hi']:.3f} with the floor (same flood numerator). The "
-              "12-08 split puts ~1.10 of 1.221 in the engine; a floor that explains it "
-              "moves GATE_STEP to ~1.11.")
+              f"{g * e19 / f19['hi']:.3f} vs the shipped kernel (same flood numerator).")
     print("\nCANDIDATE / diagnostic only: shipped kernel and CAL untouched.")
     return {"shipped": ship, "rows": rows, "incomplete": res["incomplete"]}
 
@@ -717,12 +760,14 @@ TOPUP_NODES_FROM = 4
 TOPUP_EXTRA = 16
 
 
-def topup(out: Path, spots=TOPUP_SPOTS, nodes_from: int = TOPUP_NODES_FROM,
+def topup(out: Path, spots=None, nodes_from: int = TOPUP_NODES_FROM,
           extra: int = TOPUP_EXTRA, threads: int = 1) -> dict:
     """Add `extra` new seeds to H/He nodes >= nodes_from, all anchors, both arms, at
     each spot. Seeds continue past the arm's current maximum, so nothing is redone;
     collect pools every seed a node has (other nodes keep their original seeds)."""
-    probe = json.loads((out / "probe.json").read_text())
+    probe = _probe_json(out)
+    if spots is None:                     # the probe's own spots among the defaults
+        spots = [x for x in probe["spots"] if float(x) in TOPUP_SPOTS]
     spots = sorted(float(x) for x in spots)
     bad = [x for x in spots if x not in [float(y) for y in probe["spots"]]]
     if bad:
@@ -807,30 +852,49 @@ def _qbar(f: dict, shell: str) -> float:
 
 
 def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
-          rel_max: float = REL_MAX, dest: Path = CANDIDATE,
-          shipped: Path = SHIPPED) -> dict:
+          rel_max: float = REL_MAX, dest: Path | None = None,
+          baseline: Path | None = None, shipped: Path | None = None) -> dict:
     """Write the shipped per-element kernel with the measured floor lift folded in at
     every probed anchor (H/He node by node from the `spot` arm pair, heavies at He's
     albedo per nucleon unless heavies=False; badly measured node lifts regularised).
     Anchors the probe did not cover (50 g/cm2, beyond the 19 g/cm2 gate) are left
-    exactly as shipped. Writes a CANDIDATE file only; the shipped kernel is read."""
+    exactly as shipped. Writes a CANDIDATE file only; the shipped kernel is read.
+
+    The lift multiplies the material's NO-FLOOR (pre-floor) kernel. Anchors the probe
+    did not cover are copied from the material's current shipped kernel: for poly/EVA
+    that keeps the bare 0 g/cm2 point's Al-measured lift (exact there: no wall) and
+    poly's untouched 50."""
     import datetime
     from lunarsim import dosimetry as D
     res = collect(out)
     probe = res["probe"]
+    use_material(probe.get("material", "aluminium"))
+    prof = PROFILES[MATERIAL]
+    dest = Path(dest or prof["candidate"])
+    baseline = Path(baseline or prof["baseline"])
+    shipped = Path(shipped or prof["shipped"])
     if spot not in res["floor"] or spot not in res["nofloor"]:
         raise SystemExit(f"spot {spot:g} cm: floor and no-floor arms not both complete "
                          f"({', '.join(res['incomplete']) or 'not in probe'})")
-    K = json.loads(Path(shipped).read_text())
+    K = json.loads(baseline.read_text())
+    S = json.loads(shipped.read_text())
     stats: dict = {}
     C = lifted_kernel(K, res["floor"][spot], res["nofloor"][spot], heavies, rel_max, stats)
     lifted = sorted(float(a) for a in res["floor"][spot])
     untouched = sorted(float(p["wall_gcm2"]) for p in K["points"]
                        if float(p["wall_gcm2"]) not in res["floor"][spot])
+    sp = {float(p["wall_gcm2"]): p for p in S["points"]}
+    for p in C["points"]:
+        w = float(p["wall_gcm2"])
+        if w in untouched:
+            p["species"] = copy.deepcopy(sp[w]["species"])
     mf = json.loads((out / arm_name(True, spot) / "manifest.json").read_text())
     mn = json.loads((out / arm_name(False, spot) / "manifest.json").read_text())
     C["meta"]["floor_lift"] = {
         "status": "CANDIDATE",
+        "material": MATERIAL,
+        "baseline": baseline.name,
+        "untouched_from": shipped.name,
         "source": "paper/kernel_floor_probe.py build",
         "probe_dir": str(out), "spot_cm": spot, "floor_top_below_centre_cm": probe["floor_cm"],
         "regolith": "mare 3-layer (lunar_environment.txt profile)",
@@ -863,29 +927,38 @@ def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
           f"{stats.get('nodes', 0)} node lifts at rel SEM > {rel_max:g})")
     raw = lifted_kernel(K, res["floor"][spot], res["nofloor"][spot], heavies)
     a, b, r = (fold(X, lifted, 400.0) for X in (K, C, raw))
-    print("\nsmoothing check, phi 400 (E / shipped): unsmoothed lift (= compare 'hi') vs "
-          "candidate; they should agree within the +- of the compare table")
+    print("\nsmoothing check, phi 400 (E / no-floor kernel): unsmoothed lift (= compare "
+          "'hi') vs candidate; they should agree within the +- of the compare table")
     for ad in lifted:
         print(f"  {ad:6g} g/cm2: unsmoothed {r[ad]['E'] / a[ad]['E']:.3f}   "
               f"candidate {b[ad]['E'] / a[ad]['E']:.3f}")
-    check(dest, shipped)
+    check(dest, shipped, baseline)
     return C
 
 
-def check(cand: Path = CANDIDATE, shipped: Path = SHIPPED) -> dict:
-    """Candidate vs shipped fold: E, skin and Q-bar at the anchors and the 19 g/cm2
-    gate, at solar min and max, the untouched anchors' closure, and GATE_STEP."""
+def check(cand: Path | None = None, shipped: Path | None = None,
+          baseline: Path | None = None) -> dict:
+    """Candidate vs its no-floor baseline (the measured lift): E, skin and Q-bar at the
+    anchors (and the 19 g/cm2 gate for Al), at solar min and max; the untouched
+    anchors' identity with the shipped kernel; GATE_STEP (Al); and, for poly/EVA, the
+    measured lift vs the Al lift transferred into the shipped kernel today."""
     from lunarsim import headline_context as HC
+    if cand is None:
+        cand = PROFILES[MATERIAL]["candidate"]
     C = json.loads(Path(cand).read_text())
-    K = json.loads(Path(shipped).read_text())
     fl = C["meta"].get("floor_lift", {})
+    mat = fl.get("material", "aluminium")
+    prof = PROFILES[mat]
+    K = json.loads(Path(baseline or prof["baseline"]).read_text())
+    S = json.loads(Path(shipped or prof["shipped"]).read_text())
     lifted = [float(a) for a in fl.get("anchors_lifted_gcm2", [])]
-    depths = sorted(set(lifted) | {19.0})
+    top = max(float(p["wall_gcm2"]) for p in K["points"])
+    depths = sorted(set(lifted) | ({19.0} if top >= 19.0 else set()))
     out = {}
     for phi in (400.0, 1100.0):
         a, b = fold(K, depths, phi), fold(C, depths, phi)
         out[phi] = (a, b)
-        print(f"\nphi {phi:g} MV   candidate / shipped")
+        print(f"\n{mat} phi {phi:g} MV   candidate / no-floor kernel (= measured lift)")
         print(f"{'g/cm2':>6} {'ship E':>7} {'cand E':>7} {'E':>6} {'+-':>5} {'skin':>6} "
               f"{'Qskin':>6} {'H':>6} {'He':>6}")
         for ad in depths:
@@ -895,18 +968,34 @@ def check(cand: Path = CANDIDATE, shipped: Path = SHIPPED) -> dict:
                   f"{y['Qskin'] / x['Qskin']:6.3f} {y['E_H'] / x['E_H']:6.3f} "
                   f"{y['E_He'] / x['E_He']:6.3f}")
     bad = []
-    pk = {float(p["wall_gcm2"]): p for p in K["points"]}
+    pk = {float(p["wall_gcm2"]): p for p in S["points"]}
     for p in C["points"]:
         w = float(p["wall_gcm2"])
         if w not in lifted and p["species"] != pk[w]["species"]:
             bad.append(w)
     print("\nuntouched anchors identical to shipped: " +
           ("yes" if not bad else f"NO, changed at {bad}"))
-    g = float(getattr(HC, "GATE_STEP", float("nan")))
-    a, b = out[400.0]
-    print(f"E@19 (phi 400): shipped {a[19.0]['E']:.1f} -> candidate {b[19.0]['E']:.1f}; "
-          f"GATE_STEP {g:.3f} -> {g * a[19.0]['E'] / b[19.0]['E']:.3f} if promoted "
-          "(same flood numerator)")
+    if mat == "aluminium" and 19.0 in depths:
+        g = float(getattr(HC, "GATE_STEP", float("nan")))
+        s19 = fold(S, [19.0], 400.0)[19.0]["E"]
+        b19 = out[400.0][1][19.0]["E"]
+        print(f"E@19 (phi 400): shipped {s19:.1f} -> candidate {b19:.1f}; "
+              f"GATE_STEP {g:.3f} -> {g * s19 / b19:.3f} if promoted "
+              "(same flood numerator)")
+    if mat != "aluminium":
+        print(f"\nmeasured ({mat}) vs transferred (Al) floor lift, E / no-floor E")
+        print(f"{'g/cm2':>6} {'phi':>5} {'measured':>9} {'+-':>6} {'transf.':>8} "
+              f"{'meas/tr':>8}")
+        for phi in (400.0, 1100.0):
+            a, b = out[phi]
+            t = fold(S, depths, phi)
+            for ad in depths:
+                print(f"{ad:6g} {phi:5g} {b[ad]['E'] / a[ad]['E']:9.3f} "
+                      f"{b[ad]['sem'] / a[ad]['E']:6.3f} {t[ad]['E'] / a[ad]['E']:8.3f} "
+                      f"{b[ad]['E'] / t[ad]['E']:8.3f}")
+        if mat == "polyethylene":
+            print("  note: poly E@19 interpolates lifted 10 and unlifted 50 g/cm2 (no 20 "
+                  "anchor), as Al did before its 20 anchor.")
     print("CANDIDATE: shipped kernel, CAL and flood untouched; promotion is the user's call.")
     return out
 
@@ -926,6 +1015,30 @@ TRANSFER_TARGETS = {
     "evasuit": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva.json"),
 }
 TRANSFER_STATUS = "INDICATIVE: Al-measured floor lift transferred"
+
+# Per-material probe profiles (option B, 2026-12-15). baseline = the no-floor kernel
+# the lift multiplies; shipped = what the GUI loads now (Al: lifted; poly/EVA: Al lift
+# transferred); candidate = where build writes. Poly/EVA probe the walls they carry
+# below the gate (their bare 0 point already has the exact Al-measured lift) at the
+# 180 cm spot only, the one Al's lift was built from.
+PROFILES = {
+    "aluminium": {"anchors": ANCHORS, "spots": SPOTS, "baseline": PREFLOOR,
+                  "shipped": SHIPPED, "candidate": CANDIDATE},
+    "polyethylene": {
+        "anchors": (2.025, 10.0), "spots": (180.0,),
+        "baseline": SHIPPED.with_name("gcr_thinwall_kernel_perelem_poly_prefloor.json"),
+        "shipped": TRANSFER_TARGETS["polyethylene"],
+        "candidate": SHIPPED.with_name("gcr_thinwall_kernel_perelem_poly_floor_candidate.json")},
+    "evasuit": {
+        "anchors": (0.5, 1.0), "spots": (180.0,),
+        "baseline": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva_prefloor.json"),
+        "shipped": TRANSFER_TARGETS["evasuit"],
+        "candidate": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva_floor_candidate.json")},
+}
+
+
+def _kernel_anchors(path: Path) -> list:
+    return [float(p["wall_gcm2"]) for p in json.loads(Path(path).read_text())["points"]]
 
 
 def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
@@ -1058,8 +1171,11 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     pe = sub.add_parser("emit")
     pe.add_argument("--out", type=Path, required=True)
-    pe.add_argument("--anchors", type=float, nargs="+", default=list(ANCHORS))
-    pe.add_argument("--spots", type=float, nargs="+", default=list(SPOTS))
+    pe.add_argument("--material", default="aluminium", choices=sorted(PROFILES))
+    pe.add_argument("--anchors", type=float, nargs="+", default=None,
+                    help="default: the material's profile")
+    pe.add_argument("--spots", type=float, nargs="+", default=None,
+                    help="default: the material's profile")
     pe.add_argument("--seeds", type=int, default=SEEDS)
     pe.add_argument("--floor-cm", type=float, default=FLOOR_CM)
     pe.add_argument("--hist-exp", type=float, default=HIST_EXP)
@@ -1069,7 +1185,8 @@ def main(argv=None) -> int:
     ps.add_argument("--nproc", type=int, default=None)
     pt = sub.add_parser("topup")
     pt.add_argument("out", type=Path)
-    pt.add_argument("--spots", type=float, nargs="+", default=list(TOPUP_SPOTS))
+    pt.add_argument("--spots", type=float, nargs="+", default=None,
+                    help="default: the probe's spots among 90/180 cm")
     pt.add_argument("--nodes-from", type=int, default=TOPUP_NODES_FROM)
     pt.add_argument("--extra", type=int, default=TOPUP_EXTRA)
     pt.add_argument("--threads", type=int, default=1)
@@ -1078,9 +1195,12 @@ def main(argv=None) -> int:
     pb.add_argument("--spot", type=float, default=BUILD_SPOT)
     pb.add_argument("--no-heavies", action="store_true")
     pb.add_argument("--rel-max", type=float, default=REL_MAX)
-    pb.add_argument("--dest", type=Path, default=CANDIDATE)
+    pb.add_argument("--dest", type=Path, default=None,
+                    help="default: the material's candidate path")
     pk = sub.add_parser("check")
-    pk.add_argument("--cand", type=Path, default=CANDIDATE)
+    pk.add_argument("--cand", type=Path, default=None)
+    pk.add_argument("--material", default="aluminium", choices=sorted(PROFILES),
+                    help="whose candidate to check when --cand is not given")
     pc = sub.add_parser("compare")
     pc.add_argument("out", type=Path)
     pc.add_argument("--phi", type=float, default=400.0)
@@ -1090,13 +1210,14 @@ def main(argv=None) -> int:
     px.add_argument("--check-only", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "emit":
-        emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads)
+        emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads,
+             a.material)
     elif a.cmd == "estimate":
         estimate(a.out, a.nproc)
     elif a.cmd == "build":
         build(a.out, a.spot, not a.no_heavies, a.rel_max, a.dest)
     elif a.cmd == "check":
-        check(a.cand)
+        check(a.cand or PROFILES[a.material]["candidate"])
     elif a.cmd == "topup":
         topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
     elif a.cmd == "promote":

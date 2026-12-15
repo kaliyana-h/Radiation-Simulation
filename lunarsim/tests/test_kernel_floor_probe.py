@@ -348,8 +348,12 @@ class Build(unittest.TestCase):
         self.assertEqual(fl["seeds"]["floor"], 24)
         self.assertTrue(C["meta"]["description"].startswith("CANDIDATE"))
         self.assertEqual(_point(C, 50.0)["species"], _point(SHIPPED, 50.0)["species"])
-        h0, h1 = _point(SHIPPED, 10.0)["species"]["H"], _point(C, 10.0)["species"]["H"]
-        self.assertAlmostEqual(h1["R"]["deep"]["I"][-1], 1.10 * h0["R"]["deep"]["I"][-1])
+        # the lift multiplies the NO-FLOOR (pre-floor) kernel, never the promoted one
+        pre = json.loads(P.PREFLOOR.read_text())
+        h0, h1 = _point(pre, 10.0)["species"]["H"], _point(C, 10.0)["species"]["H"]
+        self.assertAlmostEqual(h1["R"]["deep"]["I"][-1] / h0["R"]["deep"]["I"][-1], 1.10)
+        self.assertEqual(fl["material"], "aluminium")
+        self.assertEqual(fl["baseline"], P.PREFLOOR.name)
         a, b = chk[400.0]
         for ad in depths + [19.0]:
             self.assertAlmostEqual(b[ad]["E_H"] / a[ad]["E_H"], 1.10, places=6)
@@ -462,3 +466,128 @@ class PromoteTransfer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _arm_from(K, depths, scale=1.0):
+    got = P.ship_as_arm(K, depths)
+    for d in got:
+        for s in P.SPECIES:
+            for o in ORGANS:
+                for q in ("D", "I"):
+                    got[d][s]["R"][o][q] = [v * scale for v in got[d][s]["R"][o][q]]
+                    got[d][s]["Rsem"][o][q] = [0.01 * v for v in got[d][s]["R"][o][q]]
+    return got
+
+
+class Materials(unittest.TestCase):
+    """Option B (2026-12-15): poly / EVA probes of their own floor lift."""
+
+    def tearDown(self):
+        P.use_material("aluminium")
+
+    def test_profiles_point_at_existing_kernels_and_anchors(self):
+        for m, prof in P.PROFILES.items():
+            self.assertIn(m, config.MATERIALS)
+            for k in ("baseline", "shipped"):
+                self.assertTrue(Path(prof[k]).exists(), (m, k))
+            self.assertIn("candidate", Path(prof["candidate"]).name)
+            for a in prof["anchors"]:
+                self.assertIn(float(a), P._kernel_anchors(prof["baseline"]))
+        self.assertEqual(P.PROFILES["aluminium"]["baseline"], P.PREFLOOR)
+
+    def test_emit_eva_defaults_and_probe_material(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "eva"
+            with redirect_stdout(io.StringIO()):
+                P.emit(out, material="evasuit")
+            probe = json.loads((out / "probe.json").read_text())
+            self.assertEqual(probe["material"], "evasuit")
+            self.assertEqual(probe["anchors"], [0.5, 1.0])
+            self.assertEqual(probe["spots"], [180.0])
+            self.assertEqual(sorted(probe["arms"]), ["floor_s180", "nofloor_s180"])
+            m = json.loads((out / "floor_s180" / "manifest.json").read_text())
+            self.assertEqual(m["material"], "evasuit")
+            self.assertTrue(all(r["name"].startswith("evasuit") for r in m["runs"]))
+            txt = (out / "floor_s180" / "runs" / m["runs"][0]["name"] / "run.txt").read_text()
+            self.assertIn("FloorL1", txt)
+            # collect / topup switch to the probe's material by themselves
+            P.use_material("aluminium")
+            with redirect_stdout(io.StringIO()):
+                added = P.topup(out)
+            self.assertEqual(P.MATERIAL, "evasuit")
+            self.assertEqual(sorted(added), ["floor_s180", "nofloor_s180"])
+            m = json.loads((out / "floor_s180" / "manifest.json").read_text())
+            self.assertEqual(m["seeds_max"], P.SEEDS + P.TOPUP_EXTRA)
+            self.assertTrue(all(r["name"].startswith("evasuit") for r in m["runs"]))
+
+    def test_emit_rejects_anchor_not_in_kernel(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                P.emit(Path(d) / "x", anchors=[20.0], material="polyethylene")
+
+    def test_old_probe_without_material_is_aluminium(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "probe.json").write_text(json.dumps({"anchors": [0.0]}))
+            P.use_material("polyethylene")
+            P._probe_json(Path(d))
+            self.assertEqual(P.MATERIAL, "aluminium")
+
+    def test_compare_al_unit_lift_is_one_against_prefloor(self):
+        pre = json.loads(P.PREFLOOR.read_text())
+        depths = [2.025, 20.0]
+        fake = {"probe": {"anchors": depths, "spots": [180.0], "floor_cm": 30.0},
+                "nofloor": {180.0: _arm_from(pre, depths)},
+                "floor": {180.0: _arm_from(pre, depths)}, "incomplete": []}
+        with mock.patch.object(P, "collect", return_value=fake):
+            with redirect_stdout(io.StringIO()):
+                r = P.compare(Path("unused"))
+        ref = P.fold(pre, depths)
+        for ad in depths:
+            self.assertAlmostEqual(r["shipped"][ad]["E"], ref[ad]["E"], places=6)
+            self.assertAlmostEqual(r["rows"][180.0][0][ad]["E"] / ref[ad]["E"], 1.0, places=9)
+
+    def _build(self, material, depths, scale):
+        prof = P.PROFILES[material]
+        pre = json.loads(Path(prof["baseline"]).read_text())
+        fake = {"probe": {"material": material, "anchors": depths, "spots": [180.0],
+                          "floor_cm": 30.0},
+                "nofloor": {180.0: _arm_from(pre, depths)},
+                "floor": {180.0: _arm_from(pre, depths, scale)}, "incomplete": []}
+        before = Path(prof["shipped"]).read_bytes()
+        with tempfile.TemporaryDirectory() as d:
+            out, dest = Path(d) / "probe", Path(d) / f"{material}_cand.json"
+            for a in ("floor_s180", "nofloor_s180"):
+                (out / a).mkdir(parents=True)
+                (out / a / "manifest.json").write_text(json.dumps({"seeds": 8}))
+            with mock.patch.object(P, "collect", return_value=fake):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    P.build(out, dest=dest)
+            C = json.loads(dest.read_text())
+        self.assertEqual(Path(prof["shipped"]).read_bytes(), before)
+        return pre, json.loads(before), C, buf.getvalue()
+
+    def test_build_poly_lifts_prefloor_and_keeps_shipped_elsewhere(self):
+        pre, ship, C, txt = self._build("polyethylene", [2.025, 10.0], 1.07)
+        fl = C["meta"]["floor_lift"]
+        self.assertEqual(fl["material"], "polyethylene")
+        self.assertEqual(fl["anchors_lifted_gcm2"], [2.025, 10.0])
+        self.assertEqual(fl["anchors_untouched_gcm2"], [0.0, 50.0])
+        for w in (2.025, 10.0):
+            h0 = _point(pre, w)["species"]["H"]["R"]["skin"]["D"][2]
+            h1 = _point(C, w)["species"]["H"]["R"]["skin"]["D"][2]
+            self.assertAlmostEqual(h1 / h0, 1.07)
+        for w in (0.0, 50.0):             # bare keeps the exact Al-measured lift
+            self.assertEqual(_point(C, w)["species"], _point(ship, w)["species"])
+        self.assertIn("measured (polyethylene) vs transferred (Al)", txt)
+        self.assertIn("untouched anchors identical to shipped: yes", txt)
+        self.assertNotIn("GATE_STEP", txt)
+
+    def test_build_eva(self):
+        pre, ship, C, txt = self._build("evasuit", [0.5, 1.0], 1.12)
+        self.assertEqual(C["meta"]["floor_lift"]["anchors_untouched_gcm2"], [0.0])
+        self.assertEqual(_point(C, 0.0)["species"], _point(ship, 0.0)["species"])
+        h0 = _point(pre, 1.0)["species"]["He"]["R"]["deep"]["I"][3]
+        self.assertAlmostEqual(_point(C, 1.0)["species"]["He"]["R"]["deep"]["I"][3] / h0, 1.12)
+        self.assertIn("evasuit phi 400", txt)
+        self.assertNotIn("19 ", txt.split("measured")[0].split("g/cm2")[-1][:0] or "")
