@@ -94,6 +94,16 @@ flood there; the 22.6 is the kernel anchor value.
 - Orion requirement: E ≤ 150 mSv for King Aug-72. LIT same, p.7.
 - MPLM-like 30-day habitat: a 5 g/cm² shelter keeps BFO ≤ 180 mGy-Eq. LIT same, p.9–10.
 - GCR: 20–40 g/cm² cuts E by ~30–50%; little gain beyond 40. LIT same, p.10.
+- Spacecraft shielding regions (Al-equivalent): pressure vessel 1, equipped
+  room 5, storm shelter 10 g/cm²; equal-mass polyethylene / water / food
+  better than Al. LIT Wilson et al. NTRS 20040100724 p.2, p.6; NTRS 20040087145 p.2.
+- GUI station presets (gui.py STATION_PRESETS, 2026-12-15), generic:
+  - "Pressurised module": Al cylinder 18.5 mm = 5.0 g/cm² (Wilson equipped room).
+  - "Storm shelter": 50 mm water + 18.5 mm Al = 10 g/cm² (Wilson shelter, water
+    wall as Ewert 2017). Mixed wall → folds as Al, flagged indicative.
+  - Radius/length notional (2.0 m × 6 m; 1.5 m × 2 m): NOT sourced; the
+    thin-wall kernel does not depend on them.
+  - "Custom module" (default) leaves the editor alone.
 
 ## Traps
 

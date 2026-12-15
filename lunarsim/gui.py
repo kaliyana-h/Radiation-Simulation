@@ -275,6 +275,55 @@ ORBIT_SHAPE_LABELS = {"cylinder": "Cylinder module (closed)",
                       "dome": "Sphere module (closed)"}
 ORBIT_SHAPE_DEFAULT = "cylinder"
 
+# Station module presets (orbit only). GENERIC, not models of real modules: no
+# published HALO / I-Hab / ESPRIT wall areal density exists (nrho_reference_values.md
+# section 6). Areal densities are the aluminium-equivalent spacecraft regions of
+# Wilson et al. (NTRS 20040100724 p.2; NTRS 20040087145 p.2): pressure vessel 1,
+# equipped room 5, storm shelter 10 g/cm2, with water / polymer liners preferred
+# for the shelter (NTRS 20040100724 p.6) and the water-wall / onboard-supplies
+# shelter of Ewert et al. 2017 (NTRS 20170007947 p.8-10). Radius and length are
+# notional (unsourced); the thin-wall kernel does not depend on them. Choosing a
+# preset fills the editor once; "custom" leaves it alone, and every field stays
+# editable afterwards.
+STATION_PRESET_DEFAULT = "custom"
+STATION_PRESETS = {                     # value -> (label, note, shape, r_m, len_m, layers)
+    "custom": ("Custom module (define walls)",
+               "Set the shape, size and wall layers yourself below.",
+               None, None, None, None),
+    "pressurised": (
+        "Pressurised module (generic)",
+        "Aluminium cylinder, 18.5 mm = 5.0 g/cm² Al: the 'equipped room' of "
+        "Wilson et al. (NTRS 20040100724), hull plus racks and equipment. "
+        "Generic, not a specific Gateway module; size notional (r 2.0 m, 6 m long).",
+        "cylinder", 2.0, 6.0, [{"m": "aluminium", "t": 18.5}]),
+    "shelter": (
+        "Storm shelter (generic)",
+        "5.0 g/cm² Al module wall lined with 50 mm water (5.0 g/cm²) = 10 g/cm², "
+        "the storm shelter of Wilson et al. (NTRS 20040100724) built from water / "
+        "supplies as in Ewert et al. 2017 (NTRS 20170007947). Generic; size "
+        "notional (r 1.5 m, 2 m long, crew-quarters scale).",
+        "cylinder", 1.5, 2.0, [{"m": "water", "t": 50.0}, {"m": "aluminium", "t": 18.5}]),
+}
+
+
+def _station_preset(value):
+    """Preset tuple for a dropdown value; unknown values read as custom."""
+    return STATION_PRESETS.get(str(value), STATION_PRESETS["custom"])
+
+
+def _station_preset_fill(value, n_rows=None):
+    """What a preset writes into the sidebar: (shape, inner_r_m, length_m,
+    active_rows, mats, thks), each None for 'leave unchanged'. Layers go into pool
+    rows 0..k-1; the other rows get 10 mm aluminium (what '+ Add layer' then shows)
+    and stay hidden."""
+    _, _, shape, r, length, layers = _station_preset(value)
+    if layers is None:
+        return None
+    n = MAX_LAYERS if n_rows is None else n_rows
+    mats = [layers[i]["m"] if i < len(layers) else "aluminium" for i in range(n)]
+    thks = [f"{layers[i]['t']:g}" if i < len(layers) else "10" for i in range(n)]
+    return shape, r, length, list(range(len(layers))), mats, thks
+
 
 def _orbit_short(value) -> str:
     """Short location name for the headline subtitle: 'NRHO orbit',
@@ -1066,6 +1115,17 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
                     "margin": "4px 0 0"}),
 
+    html.Div(id="station-preset-field", style={"display": "none"}, children=[
+        html.Div("Station module", style={**FIELD_LABEL, "marginTop": "12px"}),
+        dcc.Dropdown(id="station-preset", value=STATION_PRESET_DEFAULT,
+                     clearable=False,
+                     options=[{"label": lab, "value": v}
+                              for v, (lab, *_r) in STATION_PRESETS.items()],
+                     style={"marginBottom": "6px"}),
+        html.Div(id="station-preset-note",
+                 children=_station_preset(STATION_PRESET_DEFAULT)[1],
+                 style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5"})]),
+
     html.Div("Habitat Geometry", style=SECTION),
     html.Div("Habitat type", style=FIELD_LABEL),
     dcc.Dropdown(id="shape", value="dome", clearable=False,
@@ -1564,6 +1624,8 @@ def _cascade_note(orbit):
     Output("regolith-field", "style"),
     Output("horizon-section", "style"),
     Output("spe-sky-section", "style"),
+    Output("station-preset-field", "style"),
+    Output("station-preset", "value"),
     Input("orbit-select", "value"),
     State("shape", "value"),
     prevent_initial_call=True)
@@ -1578,8 +1640,38 @@ def _location_controls(orbit, shape):
         new_shape = ORBIT_SHAPE_DEFAULT
     else:
         new_shape = no_update
+    # Station presets are orbit-only; back on the surface the selector resets to
+    # custom so a stale preset name never sits over a hand-edited design.
+    preset_style = {} if in_orbit else {"display": "none"}
+    preset = no_update if in_orbit else STATION_PRESET_DEFAULT
     return (_shape_options(orbit), new_shape, _location_note(orbit),
-            hide, hide, hide)
+            hide, hide, hide, preset_style, preset)
+
+
+@app.callback(
+    Output("station-preset-note", "children"),
+    Output("shape", "value", allow_duplicate=True),
+    Output("inner-r", "value", allow_duplicate=True),
+    Output("length-slider", "value", allow_duplicate=True),
+    Output("active-rows", "data", allow_duplicate=True),
+    Output({"type": "layer-mat", "index": ALL}, "value", allow_duplicate=True),
+    Output({"type": "layer-thk", "index": ALL}, "value", allow_duplicate=True),
+    Input("station-preset", "value"),
+    State({"type": "layer-mat", "index": ALL}, "value"),
+    prevent_initial_call=True)
+def _apply_station_preset(preset, mats_now):
+    """Fill the editor from a station preset, once, when the selector changes.
+    Like the design-file loader (the other writer of these values), it fires only
+    on a one-shot change, so typing in a field afterwards is never fought. 'Custom'
+    leaves the current design untouched."""
+    note = _station_preset(preset)[1]
+    fill = _station_preset_fill(preset, len(mats_now or []) or None)
+    if fill is None:
+        n = len(mats_now or [])
+        return (note, no_update, no_update, no_update, no_update,
+                [no_update] * n, [no_update] * n)
+    shape, r, length, active, mats, thks = fill
+    return note, shape, r, length, active, mats, thks
 
 
 # EVA / spacesuit designs carry a pressure-garment laminate (~0.5-1 g/cm^2). When a

@@ -412,15 +412,54 @@ class GuiOrbitControls(unittest.TestCase):
 
     def test_location_controls(self):
         g = self.g
-        opts, shape, note, *styles = g._location_controls("nrho", "quonset")
+        opts, shape, note, *styles, pstyle, preset = g._location_controls("nrho", "quonset")
         self.assertEqual(shape, "cylinder")
         self.assertTrue(all(s == {"display": "none"} for s in styles))
         self.assertIn("Free-flying", note)
+        self.assertEqual(pstyle, {})            # station presets shown in orbit
+        self.assertIs(preset, g.no_update)      # and the user's pick is kept
         _, shape, _, *_ = g._location_controls("nrho", "dome")
         self.assertIs(shape, g.no_update)
-        opts, shape, note, *styles = g._location_controls("surface", "cylinder")
+        opts, shape, note, *styles, pstyle, preset = g._location_controls("surface", "cylinder")
         self.assertIs(shape, g.no_update)
         self.assertTrue(all(s == {} for s in styles))
+        self.assertEqual(pstyle, {"display": "none"})
+        self.assertEqual(preset, "custom")      # back on the ground: no preset
+
+    def test_station_presets(self):
+        g = self.g
+        from lunarsim.spec import MATERIALS
+        self.assertIn("custom", g.STATION_PRESETS)
+        self.assertEqual(g.STATION_PRESET_DEFAULT, "custom")
+        self.assertIsNone(g._station_preset_fill("custom"))
+        self.assertIsNone(g._station_preset_fill("no-such-preset"))   # falls back
+
+        def areal(fill):
+            _, _, _, active, mats, thks = fill
+            return sum(MATERIALS[mats[i]]["density"] * float(thks[i]) / 10.0
+                       for i in active)
+
+        shape, r, length, active, mats, thks = fill = g._station_preset_fill("pressurised")
+        self.assertEqual((shape, r, length, active), ("cylinder", 2.0, 6.0, [0]))
+        self.assertEqual(mats[0], "aluminium")
+        self.assertAlmostEqual(areal(fill), 5.0, delta=0.05)          # Wilson equipped room
+        self.assertEqual(len(mats), g.MAX_LAYERS)
+
+        shape, r, length, active, mats, thks = fill = g._station_preset_fill("shelter", 3)
+        self.assertEqual((shape, active), ("cylinder", [0, 1]))
+        self.assertEqual(mats[:2], ["water", "aluminium"])            # water lines the inside
+        self.assertAlmostEqual(areal(fill), 10.0, delta=0.05)         # Wilson storm shelter
+        self.assertEqual(len(mats), 3)
+
+    def test_station_preset_callback(self):
+        g = self.g
+        fn = getattr(g._apply_station_preset, "__wrapped__", g._apply_station_preset)
+        out = fn("custom", ["aluminium"] * 4)
+        self.assertTrue(all(o is g.no_update for o in out[1:5]))
+        self.assertEqual(out[5], [g.no_update] * 4)
+        out = fn("pressurised", ["aluminium"] * 4)
+        self.assertEqual(out[1:5], ("cylinder", 2.0, 6.0, [0]))
+        self.assertEqual(len(out[5]), 4)
 
     def test_previews_have_no_ground_in_orbit(self):
         g = self.g
