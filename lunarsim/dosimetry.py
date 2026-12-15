@@ -1694,9 +1694,10 @@ def _vacuum_kernel(kernel_path: Path, K: dict):
 
 def gcr_floor_lift(spec) -> Optional[str]:
     """Regolith-albedo status of the thin-wall kernel this design folds on:
-    'measured' (Al: lift measured by paper/kernel_floor_probe.py, promoted
-    2026-12-14), 'transferred' (poly / EVA: the Al-measured lift applied node by
-    node -- indicative until their own floor probe runs) or None (kernel in vacuum,
+    'measured' (the material's own lift from paper/kernel_floor_probe.py: Al
+    promoted 2026-12-14, poly / EVA once their option-B probe is promoted),
+    'transferred' (poly / EVA: the Al-measured lift applied node by node --
+    indicative) or None (kernel in vacuum,
     e.g. the legacy lumped kernels)."""
     material = _gcr_fold_material(spec)
     pe = current_model().perelement == "perelement"

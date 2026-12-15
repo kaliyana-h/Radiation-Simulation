@@ -429,9 +429,46 @@ class PromoteTransfer(unittest.TestCase):
         self.assertTrue(P.PREFLOOR.exists())
         self.assertFalse(P.CANDIDATE.exists())
         for mat, path in P.TRANSFER_TARGETS.items():
-            fl = json.loads(Path(path).read_text())["meta"]["floor_lift"]
-            self.assertTrue(fl["status"].startswith("INDICATIVE"), mat)
-            self.assertTrue(Path(path).with_name(Path(path).stem + "_prefloor.json").exists())
+            path = Path(path)
+            fl = json.loads(path.read_text())["meta"]["floor_lift"]
+            # transferred (option A) until the material's own probe is promoted (B)
+            self.assertTrue(fl["status"].startswith(("INDICATIVE", "PROMOTED")), mat)
+            self.assertTrue(path.with_name(path.stem + "_prefloor.json").exists())
+            if fl["status"].startswith("PROMOTED"):
+                self.assertEqual(fl.get("material"), mat)
+                self.assertTrue(path.with_name(path.stem + "_transferred.json").exists())
+                self.assertFalse(Path(P.PROFILES[mat]["candidate"]).exists())
+
+    def test_promote_option_b_keeps_prefloor_and_backs_up_transferred(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ship = d / "k_poly.json"
+            pre = d / "k_poly_prefloor.json"
+            bak = d / "k_poly_transferred.json"
+            cand = d / "k_poly_cand.json"
+            ship.write_text(json.dumps(_mini([0.0], {0.0: 1.1}, P.TRANSFER_STATUS)))
+            pre.write_text(json.dumps(_mini([0.0])))
+            old, old_pre = ship.read_bytes(), pre.read_bytes()
+            C = _mini([0.0], {0.0: 1.05}, "CANDIDATE")
+            C["meta"]["floor_lift"]["material"] = "polyethylene"
+            cand.write_text(json.dumps(C))
+            with self.assertRaises(SystemExit):           # wrong material refused
+                P.promote(cand, ship, bak, material="evasuit")
+            self.assertFalse(bak.exists())
+            with redirect_stdout(io.StringIO()):
+                P.promote(cand, ship, bak, "2026-12-16", "user option B",
+                          material="polyethylene")
+            self.assertEqual(bak.read_bytes(), old)       # transferred kernel kept
+            self.assertEqual(pre.read_bytes(), old_pre)   # vacuum kernel untouched
+            fl = json.loads(ship.read_text())["meta"]["floor_lift"]
+            self.assertTrue(fl["status"].startswith("PROMOTED 2026-12-16"))
+            self.assertEqual(fl["prefloor_backup"], pre.name)
+            self.assertEqual(fl["replaced_backup"], bak.name)
+            # a missing vacuum kernel would break orbit folds: refuse
+            pre.unlink(); bak.unlink()
+            cand.write_text(json.dumps(C))
+            with self.assertRaises(SystemExit):
+                P.promote(cand, ship, bak, material="polyethylene")
 
     def test_transferred_bare_matches_al_and_50_untouched(self):
         al = json.loads(P.SHIPPED.read_text())
@@ -455,7 +492,7 @@ class PromoteTransfer(unittest.TestCase):
             return HabitatSpec(name="d", shape="dome", inner_radius_cm=750.0,
                                walls=[WallLayer(mat, cm)])
         self.assertEqual(D.gcr_floor_lift(dome("aluminium", 0.75)), "measured")
-        self.assertEqual(D.gcr_floor_lift(dome("polyethylene", 2.0)), "transferred")
+        self.assertIn(D.gcr_floor_lift(dome("polyethylene", 2.0)), ("transferred", "measured"))
         from lunarsim import gui
         self.assertIn("aluminium", gui._FLOOR_TRANSFER_NOTE)
         self.assertNotIn(gui._FLOOR_TRANSFER_NOTE,

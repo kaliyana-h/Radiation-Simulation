@@ -1042,23 +1042,49 @@ def _kernel_anchors(path: Path) -> list:
 
 
 def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
-            backup: Path = PREFLOOR, date: str = "2026-12-14") -> None:
-    """Back up the shipped kernel, then install the candidate under the shipped name."""
+            backup: Path = PREFLOOR, date: str = "2026-12-14",
+            label: str = "user option A", material: str | None = None) -> None:
+    """Back up the shipped kernel, then install the candidate under the shipped name.
+    For poly / EVA (option B) the shipped kernel carries the TRANSFERRED Al lift and
+    the vacuum kernel already sits at <stem>_prefloor.json (the orbit fold needs it),
+    so the backup goes to <stem>_transferred.json and the prefloor file is kept."""
     cand, shipped, backup = Path(cand), Path(shipped), Path(backup)
     if backup.exists():
         raise SystemExit(f"{backup.name} already exists: promotion already done?")
     C = json.loads(cand.read_text())
-    if C["meta"].get("floor_lift", {}).get("status") != "CANDIDATE":
+    fl = C["meta"].get("floor_lift", {})
+    if fl.get("status") != "CANDIDATE":
         raise SystemExit(f"{cand.name} is not a floor-lift CANDIDATE")
+    if material is not None and fl.get("material", material) != material:
+        raise SystemExit(f"{cand.name} was built for {fl.get('material')}, not {material}")
+    prefloor = shipped.with_name(shipped.stem + "_prefloor.json")
+    if material is not None and backup != prefloor and not prefloor.exists():
+        raise SystemExit(f"{prefloor.name} (vacuum kernel for orbit folds) is missing")
     backup.write_bytes(shipped.read_bytes())
-    C["meta"]["floor_lift"]["status"] = f"PROMOTED {date} (user option A)"
-    C["meta"]["floor_lift"]["prefloor_backup"] = backup.name
+    C["meta"]["floor_lift"]["status"] = f"PROMOTED {date} ({label})"
+    C["meta"]["floor_lift"]["prefloor_backup"] = prefloor.name
+    if backup != prefloor:
+        C["meta"]["floor_lift"]["replaced_backup"] = backup.name
     d = C["meta"].get("description", "")
     if d.startswith("CANDIDATE "):
         C["meta"]["description"] = d[len("CANDIDATE "):]
     shipped.write_text(json.dumps(C, indent=1) + "\n")
     cand.unlink()
     print(f"backup {backup.name}; promoted -> {shipped.name}; removed {cand.name}")
+
+
+def promote_material(material: str = "aluminium", date: str | None = None) -> None:
+    """CLI promote. Aluminium keeps the 2026-12-14 option-A paths; poly / EVA install
+    their own measured candidate over the transferred kernel (option B)."""
+    date = date or __import__("datetime").date.today().isoformat()
+    if material == "aluminium":
+        promote(date=date)
+        return
+    prof = PROFILES[material]
+    shipped = Path(prof["shipped"])
+    promote(prof["candidate"], shipped,
+            shipped.with_name(shipped.stem + "_transferred.json"), date,
+            "user option B: own floor probe", material)
 
 
 def _lift_at(wall: float, ratios: dict):
@@ -1204,7 +1230,9 @@ def main(argv=None) -> int:
     pc = sub.add_parser("compare")
     pc.add_argument("out", type=Path)
     pc.add_argument("--phi", type=float, default=400.0)
-    sub.add_parser("promote")
+    pp = sub.add_parser("promote")
+    pp.add_argument("--material", default="aluminium", choices=sorted(PROFILES))
+    pp.add_argument("--date", default=None, help="promotion date stamp (default today)")
     px = sub.add_parser("transfer")
     px.add_argument("materials", nargs="*", default=list(TRANSFER_TARGETS))
     px.add_argument("--check-only", action="store_true")
@@ -1221,7 +1249,7 @@ def main(argv=None) -> int:
     elif a.cmd == "topup":
         topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
     elif a.cmd == "promote":
-        promote()
+        promote_material(a.material, a.date)
     elif a.cmd == "transfer":
         for m in a.materials:
             if not a.check_only:
