@@ -21,6 +21,7 @@ import os
 os.environ.setdefault("TOPAS_G4_DATA_DIR", os.path.expanduser("~/G4Data"))
 
 import math
+from pathlib import Path
 from dash import Dash, html, dcc, Input, Output, State, ALL, ctx, no_update
 import plotly.graph_objects as go
 
@@ -40,8 +41,8 @@ from .dosimetry import (assess, assess_composition, assess_spe, provenance_str,
                         beam_footprint_flag,
                         assess_gcr_thinwall, _gcr_thinwall_applies, career_basis,
                         _gcr_thinwall_calibrated, areal_density_confidence,
-                        gcr_floor_lift)
-from .geometry import _enclosing_radius_cm
+                        gcr_floor_lift, spe_orbit_scenario)
+from .geometry import _enclosing_radius_cm, check_orbit_shape
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
                                systematic_band, band_text, spe_phantom_note,
@@ -236,16 +237,51 @@ def _horizon_caption(value) -> str:
             else f"{h:g}° mask · open sky ×{1.0 - math.sin(math.radians(h)):.3f}")
 
 
+# Location: lunar surface or a free-flying module in lunar orbit. In orbit the
+# regolith is removed and the sky is the full sphere less the Moon's disc (f =
+# solid-angle share blocked): dose = 2(1 - f) x the surface hemisphere. NRHO f is the
+# orbit average 0.15% (nrho_reference_values.md); LLO 100 km f = 0.5(1 - sqrt(1 -
+# (R/r)^2)) with R = 1737.4 km. Dome only; no horizon in orbit.
+ORBIT_DEFAULT = "surface"
+ORBIT_PRESETS = [                               # (value, short name, caption, f)
+    ("surface", "Lunar surface", "regolith ground, upper-hemisphere sky (default)", None),
+    ("nrho", "Orbit · NRHO", "Gateway-class, near free space", 0.0015),
+    ("llo", "Orbit · low lunar orbit", "100 km circular, Moon blocks 34% of sky",
+     0.5 * (1.0 - math.sqrt(1.0 - (1737.4 / 1837.4) ** 2))),
+]
+
+
+def _orbit_block(value):
+    """Radio value -> Moon-blocked sky fraction f for an orbit, None on the surface
+    (unknown values fall back to the surface)."""
+    for v, _, _, f in ORBIT_PRESETS:
+        if str(value) == v:
+            return f
+    return None
+
+
+def _orbit_caption(value) -> str:
+    f = _orbit_block(value)
+    if f is None:
+        return "lunar surface"
+    name = next(n for v, n, _, _ in ORBIT_PRESETS if v == str(value))
+    return f"{name} · Moon blocks {100 * f:.2g}% of sky · sky ×{2 * (1 - f):.3f} of surface"
+
+
 # wall material the SPE depth kernel was transported through (dosimetry._spe_kernel_material)
 _SPE_KERNEL_LABEL = {"aluminium": "Al kernel", "polyethylene": "polyethylene kernel",
                      "evasuit": "EVA-suit kernel"}
 
 
-def _spe_scenario(event, sky=None, horizon=None) -> "SPEScenario":
+def _spe_scenario(event, sky=None, horizon=None, orbit=None) -> "SPEScenario":
     """SPEScenario for a radio value (falls back to the shielded worst case),
     with the chosen sky fraction (falls back to the isotropic 0.5) and site horizon
-    (falls back to the open plain)."""
+    (falls back to the open plain). In orbit the sky and horizon selectors do not
+    apply: the event arrives from the whole sphere, designed with f = 0 (an event is
+    not orbit-averaged; see dosimetry.spe_orbit_scenario)."""
     sc = SPE_SCENARIOS.get(str(event), WORST_CASE_SPE)
+    if _orbit_block(orbit) is not None:
+        return spe_orbit_scenario(sc, 0.0)
     try:
         f = float(sky)
     except (TypeError, ValueError):
@@ -969,6 +1005,19 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
                     "margin": "4px 0 0"}),
 
+    html.Div("Location", style=SECTION),
+    dcc.RadioItems(id="orbit-select", value=ORBIT_DEFAULT,
+                   options=[{"label": f" {name}: {cap}", "value": v}
+                            for v, name, cap, _ in ORBIT_PRESETS],
+                   style={"color": INK, "fontSize": "13px"},
+                   labelStyle={"display": "flex", "alignItems": "center",
+                               "marginBottom": "6px", "color": INK},
+                   inputStyle={"marginRight": "8px", "accentColor": ACCENT}),
+    html.Div("Orbit: free-flying dome module, no ground, sky = full sphere less the "
+             "Moon's disc. Dome only; site horizon does not apply. Indicative.",
+             style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
+                    "margin": "4px 0 0"}),
+
     html.Div("Site Horizon", style=SECTION),
     dcc.RadioItems(id="horizon-select", value=HORIZON_DEFAULT,
                    options=[{"label": f" {name}: {cap}", "value": v}
@@ -1216,12 +1265,16 @@ def _switch_tab(tab):
     Output("scoring-conditions", "children"), Output("scenario-note", "children"),
     Input("scenario", "value"), Input("phi-select", "value"),
     Input("spe-select", "value"), Input("spe-sky", "value"),
-    Input("horizon-select", "value"))
-def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None):
+    Input("horizon-select", "value"), Input("orbit-select", "value"))
+def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None,
+                         orbit=None):
     gcr_field = _phi_caption(phi)
-    spe = _spe_scenario(spe_event, spe_sky, horizon)
-    hz = _kv("Site horizon", _horizon_caption(horizon))
-    sky = ("beamed, upper bound (1.0)" if spe.sky_fraction >= 1.0
+    spe = _spe_scenario(spe_event, spe_sky, horizon, orbit)
+    in_orbit = _orbit_block(orbit) is not None
+    hz = (_kv("Location", _orbit_caption(orbit)) if in_orbit
+          else _kv("Site horizon", _horizon_caption(horizon)))
+    sky = ("full sphere, Moon not credited (1.0)" if in_orbit
+           else "beamed, upper bound (1.0)" if spe.sky_fraction >= 1.0
            else f"isotropic ({spe.sky_fraction:g})")
     if scenario == "spe":
         short = "Total event dose vs the 30-day limit"
@@ -1480,9 +1533,10 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
     State("regolith-site", "value"),
     State("cascade-dir", "data"),
     State("horizon-select", "value"),
+    State("orbit-select", "value"),
     prevent_initial_call=True)
 def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, burial, site,
-             cascade_dir, horizon=None):
+             cascade_dir, horizon=None, orbit=None):
     spec = spec_from_inputs("habitat", shape, inner_r,
                             _layers_from_components(mats, ids, thks, active),
                             length, burial, site)
@@ -1493,24 +1547,35 @@ def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, buri
         if not cascade_dir:
             return no_update, no_update, no_update
         fig = build_figure(cascade_dir, spec=spec, colour_by=colour_by,
-                           title=CASCADE_TITLE)
+                           title=CASCADE_TITLE, orbit=_cascade_is_orbit(cascade_dir))
         return _style_cascade(fig), cascade_dir, no_update
 
     # button: run a fresh headless cascade for this design
     try:
+        f = _orbit_block(orbit)
         html_path = run_cascade(spec, n_histories=100, colour_by=colour_by,
-                                horizon_deg=_horizon_deg(horizon))
+                                horizon_deg=0.0 if f is not None else _horizon_deg(horizon),
+                                orbit=f is not None, moon_block=f or 0.0)
     except Exception as exc:
         return no_update, no_update, html.Span(
             f"cascade failed: {str(exc)[-200:]}", style={"color": ACCENT})
     run_dir = str(html_path.parent)
     fig = build_figure(run_dir, spec=spec, colour_by=colour_by,
-                       title=CASCADE_TITLE)
+                       title=CASCADE_TITLE, orbit=f is not None)
     n_tracks = len(fig.data) and sum(
         1 for tr in fig.data if getattr(tr, "mode", "") == "lines")
     status = (f"cascade for '{spec.name}' ({spec.areal_density_gcm2():.0f} g/cm² "
               f"shielding) — drag to orbit, scroll to zoom")
     return _style_cascade(fig), run_dir, status
+
+
+def _cascade_is_orbit(run_dir) -> bool:
+    """True when a cascade run was built for orbit (trajviz stamps ORBIT in its
+    parameter-file header), so a colour re-render keeps the no-ground view."""
+    try:
+        return "ORBIT" in (Path(run_dir) / "cascade.txt").read_text()[:2000]
+    except OSError:
+        return False
 
 
 # Short on purpose: a left-aligned title runs rightward into the modebar icons,
@@ -1561,9 +1626,10 @@ def _style_cascade(fig):
     State("spe-select", "value"),
     State("spe-sky", "value"),
     State("horizon-select", "value"),
+    State("orbit-select", "value"),
     prevent_initial_call=True)
 def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, burial,
-              site, phi, spe_event, spe_sky=None, horizon=None):
+              site, phi, spe_event, spe_sky=None, horizon=None, orbit=None):
     layers = _layers_from_components(mats, ids, thks, active)
     if not any(L["t"] > 0 for L in layers):
         # No layer has a thickness -- refuse rather than score a fabricated wall.
@@ -1577,9 +1643,21 @@ def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, buri
     tier = SCORING_TIER
     if float(phi) != tier.phi_mv:
         tier = _dc_replace(tier, phi_mv=float(phi))
-    if _horizon_deg(horizon):
+    f_moon = _orbit_block(orbit)
+    if f_moon is not None:
+        # Free-flying module: no ground, full-sphere sky less the Moon's disc.
+        # Dome only (geometry.check_orbit_shape); a site horizon has no meaning.
+        if _horizon_deg(horizon):
+            return no_update, True, ("⚠ Site horizon applies on the surface only. "
+                                     "Set it to Open plain for an orbit run.")
+        try:
+            check_orbit_shape(spec)
+        except ValueError:
+            return no_update, True, "⚠ Orbit runs support the dome shape only."
+        tier = _dc_replace(tier, orbit=True, moon_block=float(f_moon))
+    elif _horizon_deg(horizon):
         tier = _dc_replace(tier, horizon_deg=_horizon_deg(horizon))
-    spe = _spe_scenario(spe_event, spe_sky, horizon)
+    spe = _spe_scenario(spe_event, spe_sky, horizon, orbit)
     if scenario == "spe":
         # One acute event: a single proton cone at the fixed event fluence.
         # Converge on the wall lining (the skin/BFO surface); no ion composition.
@@ -1670,8 +1748,12 @@ def _job_with_selected_spe(job, spe_event, spe_sky):
     (spe None) and selector values that are unset come back unchanged."""
     if getattr(job, "spe", None) is None or spe_event is None:
         return job
-    sc = _spe_scenario(spe_event, spe_sky)
-    sc = _dc_replace(sc, horizon_deg=job.spe.horizon_deg)
+    if getattr(job.spe, "orbit", False):
+        # orbit: the sky selector does not apply; only the event can change
+        sc = spe_orbit_scenario(SPE_SCENARIOS.get(str(spe_event), WORST_CASE_SPE), 0.0)
+    else:
+        sc = _spe_scenario(spe_event, spe_sky)
+        sc = _dc_replace(sc, horizon_deg=job.spe.horizon_deg)
     if sc == job.spe:
         return job
     return _dc_replace(job, spe=sc)
@@ -1735,7 +1817,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         # Gate 2 (SPE) is unaffected; the flood MC still ran and supplies statistics.
         a_tw = (assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
                                     phi_MV=job.tier.phi_mv,
-                                    horizon_deg=_job_horizon(job))
+                                    horizon_deg=_job_horizon(job),
+                                    **_job_orbit_kw(job))
                 if _gcr_thinwall_applies(job.spec) else None)
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec)
@@ -1812,7 +1895,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     if _gcr_thinwall_applies(job.spec):
         a_tw = assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
                                    phi_MV=job.tier.phi_mv,
-                                   horizon_deg=_job_horizon(job))
+                                   horizon_deg=_job_horizon(job),
+                                   **_job_orbit_kw(job))
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec)
             report = _report_text(job, gcr=(None, a_tw, None), thinwall=calibrated)
@@ -2213,6 +2297,10 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
                     if not phantom_rel else
                     f"central self-shielded point{phantom_rel} — noisier diagnostic")
     size_note = _size_note(job.result.spec) if job.result is not None else None
+    orbit_txt = _orbit_note_text(job, kernel=False)
+    if orbit_txt:
+        size_note = ("#d29922", (size_note[1] + " " if size_note else "") + orbit_txt,
+                     "indicative")
     banner = _footprint_banner(job.result.spec) if job.result is not None else None
     context = headline_flags(job.spec.areal_density_gcm2(), "flood",
                              card_assess.quality_factor)
@@ -2348,6 +2436,33 @@ def _job_horizon(job) -> float:
     return float(getattr(getattr(job, "tier", None), "horizon_deg", 0.0) or 0.0)
 
 
+def _job_orbit_kw(job) -> dict:
+    """assess_gcr_thinwall kwargs for an orbit job ({} on the surface)."""
+    t = getattr(job, "tier", None)
+    if not getattr(t, "orbit", False):
+        return {}
+    return {"orbit": True, "moon_block": float(getattr(t, "moon_block", 0.0) or 0.0)}
+
+
+def _orbit_note_text(job, kernel):
+    """Orbit caveat (None on the surface). Kernel: the no-ground (pre-floor) kernel
+    x 2(1 - f) is exact for its spherical-shell geometry. Flood: CAL was fixed on
+    the surface, where the gauge also saw lunar albedo, so an orbit flood reads
+    ~4% low. Neither engine is PC-checked in orbit, and the seam between them is
+    unmeasured there; low orbit has no lunar albedo."""
+    kw = _job_orbit_kw(job)
+    if not kw:
+        return None
+    f = kw["moon_block"]
+    parts = [f"Orbit (candidate, not yet PC-checked): full sky less the Moon's "
+             f"{100 * f:.2g}%, dose ×{2 * (1 - f):.3f} of the surface hemisphere"]
+    parts.append("; no-ground thin-wall kernel" if kernel else
+                 "; flood calibrated on the surface, likely ~4% low here")
+    if f > 0.05:
+        parts.append("; lunar albedo (neutrons/protons off the Moon) not modelled")
+    return "".join(parts) + "."
+
+
 _HORIZON_KERNEL_NOTE = ("Site horizon on the thin-wall kernel: the dose is scaled "
                         "analytically by the open-sky fraction 1 − sin α, so it is "
                         "indicative. The kernel was transported under the open sky; "
@@ -2369,16 +2484,19 @@ _FLOOR_TRANSFER_NOTE = ("Ground albedo on this wall is indicative: the regolith 
                         "has not run yet.")
 
 
-def _thinwall_size_note(calibrated, horizon_deg=0.0, floor_lift=None):
+def _thinwall_size_note(calibrated, horizon_deg=0.0, floor_lift=None, orbit_note=None):
     """Card note for the kernel path: None when calibrated on the open plain with a
-    measured ground albedo, else the amber material / albedo / horizon caveat."""
+    measured ground albedo, else the amber material / albedo / horizon / orbit
+    caveat. In orbit there is no ground, so the albedo-transfer note is dropped."""
     parts = []
     if not calibrated:
         parts.append(_thinwall_note(False)[1])
-    elif floor_lift == "transferred":
+    elif floor_lift == "transferred" and not orbit_note:
         parts.append(_FLOOR_TRANSFER_NOTE)
     if horizon_deg:
         parts.append(_HORIZON_KERNEL_NOTE)
+    if orbit_note:
+        parts.append(orbit_note)
     return ("#d29922", " ".join(parts)) if parts else None
 
 
@@ -2471,7 +2589,9 @@ def _suit_score_card(a, rel_txt, context=None, size_note=None):
 
 def _suit_metric_cards(a, job, calibrated):
     size_note = _brief(_thinwall_size_note(calibrated, _job_horizon(job),
-                                           gcr_floor_lift(job.spec)), "indicative")
+                                           gcr_floor_lift(job.spec),
+                                           _orbit_note_text(job, kernel=True)),
+                       "indicative")
     ad = job.spec.areal_density_gcm2()
     return [
         _suit_score_card(a, _gcr_pm(a.rel_err, a, brief=True),
@@ -2490,10 +2610,12 @@ def _suit_analysis_body(a, job, calibrated):
     floor = gcr_floor_lift(job.spec)
     calib_note = ("" if calibrated else
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
-    if calibrated and floor == "transferred":
+    if calibrated and floor == "transferred" and not _job_orbit_kw(job):
         calib_note = "  ⚠ ground albedo transferred from Al, indicative"
     if _job_horizon(job) > 0:
         calib_note += "  ⚠ site horizon applied analytically, indicative"
+    if _job_orbit_kw(job):
+        calib_note += "  ⚠ orbit (no ground, full sky), indicative"
     return [
         _kv("◆ EVA SUIT DOSE RATE (organ-weighted effective, ICRP-60 Q(L))",
             f"{_per_hour_msv(a):.4f} mSv/h{_gcr_pm(a.rel_err, a)}"),
@@ -2526,7 +2648,9 @@ def _thinwall_metric_cards(a, job, calibrated):
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
     size_note = _brief(_thinwall_size_note(calibrated, _job_horizon(job),
-                                           gcr_floor_lift(job.spec)), "indicative")
+                                           gcr_floor_lift(job.spec),
+                                           _orbit_note_text(job, kernel=True)),
+                       "indicative")
     return ([banner] if banner else []) + [
         _score_card(a.annual_msv, rel_txt, a,
                     qf_label="ICRP-60 Q(L) · thin-wall phantom-matched",
@@ -2554,10 +2678,12 @@ def _thinwall_analysis_body(a, job, calibrated):
     floor = gcr_floor_lift(job.spec)
     calib_note = ("" if calibrated else
                   "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")
-    if calibrated and floor == "transferred":
+    if calibrated and floor == "transferred" and not _job_orbit_kw(job):
         calib_note = "  ⚠ ground albedo transferred from Al, indicative"
     if _job_horizon(job) > 0:
         calib_note += "  ⚠ site horizon applied analytically, indicative"
+    if _job_orbit_kw(job):
+        calib_note += "  ⚠ orbit (no ground, full sky), indicative"
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
@@ -2775,7 +2901,10 @@ def _spe_analysis_body(a, job):
 # Design save / load  +  results report  (#2)
 # ----------------------------------------------------------------------
 def _horizon_report_lines(job, kernel):
-    """Report lines for a masked site; none on the open plain."""
+    """Report lines for a masked site or an orbit run; none on the open plain."""
+    ot = _orbit_note_text(job, kernel)
+    if ot:
+        return [f"- Location: {ot}"]
     h = _job_horizon(job)
     if not h:
         return []

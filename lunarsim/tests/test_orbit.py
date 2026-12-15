@@ -240,3 +240,103 @@ class SpeOrbit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CascadeOrbit(unittest.TestCase):
+    """GUI cascade in orbit: no regolith, full sphere sky, closed shells."""
+
+    def _text(self, **kw):
+        from lunarsim import trajviz
+        d = tempfile.mkdtemp()
+        run = trajviz.build_cascade_run(_al(), d, n_histories=40, **kw)
+        txt = "\n".join(l.split("#", 1)[0] for l in run.read_text().splitlines())
+        env = (Path(d) / "lunar_environment.txt")
+        env_t = env.read_text() if env.exists() else ""
+        env_t = "\n".join(l.split("#", 1)[0] for l in env_t.splitlines())
+        return run.read_text(), txt, env_t
+
+    def test_orbit_strips_ground(self):
+        raw, txt, env = self._text(orbit=True, moon_block=NRHO_F)
+        self.assertIn("ORBIT", raw[:2000])
+        both = txt + "\n" + env
+        self.assertNotRegex(both, r"s:Ge/RegolithL\d/(Type|Material)")
+        self.assertNotRegex(txt, r"s:Sc/G[123]\w*/")
+        self.assertIn("180", " ".join(re.findall(r"d:Ge/\w+/DTheta\s*=\s*([\d.]+)", txt)))
+
+    def test_orbit_fires_from_below_the_horizon(self):
+        def tilts(txt):
+            return [float(t) for t in re.findall(r"d:Ge/GAim\d+/RotY\s*=\s*(-?[\d.]+)", txt)]
+        orb = tilts(self._text(orbit=True, moon_block=NRHO_F)[1])
+        surf = tilts(self._text()[1])
+        self.assertTrue(surf and orb)
+        self.assertLess(max(surf), 90.0)
+        self.assertGreater(max(orb), 90.0)
+        self.assertLess(max(orb), 180.0)
+
+    def test_surface_unchanged(self):
+        raw, txt, _ = self._text()
+        self.assertNotIn("ORBIT", raw[:2000])
+        self.assertRegex(txt, r"RegolithL1")
+
+
+class GuiOrbitHelpers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from lunarsim import gui
+        cls.g = gui
+
+    def _job(self, orbit=False, f=0.0, spe=None):
+        from dataclasses import make_dataclass
+        Job = make_dataclass("Job", ["tier", "spe"])
+        return Job(SimpleNamespace(orbit=orbit, moon_block=f), spe)
+
+    def test_orbit_block(self):
+        g = self.g
+        self.assertIsNone(g._orbit_block("surface"))
+        self.assertIsNone(g._orbit_block(None))
+        self.assertIsNone(g._orbit_block("bogus"))
+        self.assertAlmostEqual(g._orbit_block("nrho"), NRHO_F)
+        llo = 0.5 * (1 - math.sqrt(1 - (1737.4 / 1837.4) ** 2))
+        self.assertAlmostEqual(g._orbit_block("llo"), llo, places=6)
+        self.assertEqual(g.ORBIT_DEFAULT, "surface")
+
+    def test_spe_scenario_orbit_is_open_sphere(self):
+        g = self.g
+        s = g._spe_scenario("feb1956", 0.5, 20, "nrho")
+        self.assertTrue(s.orbit)
+        self.assertAlmostEqual(s.sky_fraction, 1.0)
+        self.assertEqual(s.horizon_deg, 0.0)
+        surf = g._spe_scenario("feb1956", 0.5, None)
+        self.assertFalse(getattr(surf, "orbit", False))
+        self.assertAlmostEqual(surf.sky_fraction, 0.5)
+
+    def test_job_kw_and_notes(self):
+        g = self.g
+        self.assertEqual(g._job_orbit_kw(self._job()), {})
+        self.assertIsNone(g._orbit_note_text(self._job(), kernel=True))
+        kw = g._job_orbit_kw(self._job(True, NRHO_F))
+        self.assertEqual(kw, {"orbit": True, "moon_block": NRHO_F})
+        k = g._orbit_note_text(self._job(True, NRHO_F), kernel=True)
+        fl = g._orbit_note_text(self._job(True, NRHO_F), kernel=False)
+        self.assertIn("no-ground", k)
+        self.assertIn("~4% low", fl)
+        self.assertNotIn("albedo", k)
+        self.assertIn("albedo", g._orbit_note_text(self._job(True, 0.337), kernel=True))
+
+    def test_size_note_drops_floor_transfer_in_orbit(self):
+        g = self.g
+        surf = g._thinwall_size_note(True, 0.0, "transferred")
+        self.assertIn(g._FLOOR_TRANSFER_NOTE, surf[1])
+        orb = g._thinwall_size_note(True, 0.0, "transferred", orbit_note="ORB")
+        self.assertNotIn(g._FLOOR_TRANSFER_NOTE, orb[1])
+        self.assertIn("ORB", orb[1])
+        self.assertIsNone(g._thinwall_size_note(True, 0.0, None))
+
+    def test_selected_spe_keeps_orbit(self):
+        g = self.g
+        sc = g._spe_scenario("feb1956", None, None, "nrho")
+        job = self._job(True, NRHO_F, spe=sc)
+        job2 = g._job_with_selected_spe(job, "oct1989", 0.5)
+        self.assertTrue(job2.spe.orbit)
+        self.assertAlmostEqual(job2.spe.sky_fraction, 1.0)
+        self.assertNotEqual(job2.spe.event, sc.event)

@@ -179,8 +179,9 @@ _SECONDARY_HEX = "#5aa9e6"
 
 def build_figure(run_dir, spec=None, max_tracks: int = 4000,
                  title: str | None = None, colour_by: str = "family",
-                 show: str = "all"):
+                 show: str = "all", orbit: bool = False):
     """Plotly 3-D figure: habitat dome shells + reconstructed particle tracks.
+    orbit=True draws closed spheres and no regolith planes.
 
     colour_by : "family" colours by particle type (proton/neutron/...), with
                 primaries drawn bold/solid and secondaries thin/translucent.
@@ -204,7 +205,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
     # --- habitat wall shells as translucent hemispheres ---
     if spec is not None:
         for (ri, ro), layer in zip(spec.layer_radii_cm(), spec.walls):
-            _add_hemisphere(fig, go, ro, layer.material)
+            _add_hemisphere(fig, go, ro, layer.material, full=orbit)
         # phantom marker at crew height (matches geometry.py)
         cz = spec.crew_height_cm
         fig.add_trace(go.Scatter3d(
@@ -254,8 +255,8 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
                 shown_legend = True
 
     rng = (spec.outer_radius_cm * 1.15) if spec is not None else 500
-    floor = -_GROUND_VIEW_FRAC * rng
-    for z, name in _REGOLITH_PLANES:
+    floor = -rng if orbit else -_GROUND_VIEW_FRAC * rng
+    for z, name in (() if orbit else _REGOLITH_PLANES):
         if z >= floor:
             _add_ground_plane(fig, go, z, rng, name)
     fig.update_layout(
@@ -288,9 +289,13 @@ def _add_ground_plane(fig, go, z: float, half: float, name: str):
         showlegend=(z == 0.0), hovertext=name, hoverinfo="text"))
 
 
-def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24):
-    """Translucent upper hemisphere mesh at the given outer radius."""
-    us = [i * math.pi / 2 / n for i in range(n + 1)]      # polar 0..90
+def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24,
+                    full: bool = False):
+    """Translucent upper hemisphere (full=True: whole sphere) mesh at the given
+    outer radius."""
+    top = math.pi if full else math.pi / 2
+    m = 2 * n if full else n
+    us = [i * top / m for i in range(m + 1)]              # polar 0..90 (or 180)
     vs = [j * 2 * math.pi / (2 * n) for j in range(2 * n + 1)]  # azimuth
     xs, ys, zs = [], [], []
     for u in us:
@@ -304,13 +309,14 @@ def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24):
 
 
 def write_html(run_dir, out=None, spec=None, title=None,
-               colour_by: str = "family", show: str = "all") -> Path:
+               colour_by: str = "family", show: str = "all",
+               orbit: bool = False) -> Path:
     """Render the cascade to a standalone HTML file (open in any browser)."""
     run_dir = Path(run_dir)
     if out is None:
         out = run_dir / "cascade.html"
     fig = build_figure(run_dir, spec=spec, title=title,
-                       colour_by=colour_by, show=show)
+                       colour_by=colour_by, show=show, orbit=orbit)
     fig.write_html(str(out), include_plotlyjs="cdn")
     return Path(out)
 
@@ -353,14 +359,15 @@ def _make_source_module():
     return mod
 
 
-def _shell(name: str, r: float, half_thick: float = 0.5) -> str:
+def _shell(name: str, r: float, half_thick: float = 0.5,
+           dtheta: float = 90.0) -> str:
     return (f's:Ge/{name}/Type = "TsSphere"\n'
             f's:Ge/{name}/Parent = "World"\n'
             f's:Ge/{name}/Material = "Vacuum"\n'
             f'd:Ge/{name}/RMin = {r - half_thick:.3f} cm\n'
             f'd:Ge/{name}/RMax = {r + half_thick:.3f} cm\n'
             f'd:Ge/{name}/DPhi = 360.0 deg\n'
-            f'd:Ge/{name}/DTheta = 90.0 deg\n'
+            f'd:Ge/{name}/DTheta = {dtheta:.1f} deg\n'
             f'b:Ge/{name}/Invisible = "true"\n')
 
 
@@ -414,7 +421,8 @@ def _cascade_sky_radius(spec) -> float:
 
 def build_cascade_run(spec, run_dir, n_histories: int = 120,
                       phi_mv: float = 400.0, seed: int = 1,
-                      horizon_deg: float = 0.0) -> Path:
+                      horizon_deg: float = 0.0, orbit: bool = False,
+                      moon_block: float = 0.0) -> Path:
     """Write a self-contained headless PhaseSpace cascade run for `spec`.
 
     Reuses geometry.build_geometry (walls + phantom), adds concentric vacuum
@@ -422,15 +430,28 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     discs over the upper hemisphere, solid-angle ring weights, optional horizon
     mask), and a PhaseSpace scorer on every tracking shell and wall layer.
     n_histories is the approximate total (spread over the 40 discs).
+    orbit=True: the closed spherical module of the orbit dose runs -- no regolith
+    (environment stripped by bridge.orbit_environment_text), a 4pi sky minus the
+    Moon cone (gcr_block sky="full"), full-sphere tracking shells, no ground
+    scorers. Dome only; not combinable with a horizon.
     Returns the cascade.txt path.
     """
     from . import geometry
     from .bridge import ENV_INCLUDE, _world_half_cm
     from .spec import regolith_layer_materials
     spec.validate()
+    if orbit:
+        if horizon_deg:
+            raise ValueError("a horizon mask is a surface option; not in orbit")
+        geometry.check_orbit_shape(spec)
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(ENV_INCLUDE, run_dir / "lunar_environment.txt")
+    if orbit:
+        from .bridge import orbit_environment_text
+        (run_dir / "lunar_environment.txt").write_text(
+            orbit_environment_text(ENV_INCLUDE.read_text()))
+    else:
+        shutil.copy(ENV_INCLUDE, run_dir / "lunar_environment.txt")
 
     ms = _make_source_module()
     beam_radius, beam_spot = _cascade_beam(spec)
@@ -439,14 +460,17 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     sky_src = ms.gcr_block(_CASCADE_RINGS, _CASCADE_AZIMUTH, phi_mv, per_source,
                            particle="proton", beam_radius=beam_radius,
                            beam_spot=beam_spot, ring_weights="solidangle",
-                           horizon_deg=float(horizon_deg or 0.0))
+                           horizon_deg=float(horizon_deg or 0.0),
+                           **({"sky": "full", "moon_block": float(moon_block or 0.0)}
+                              if orbit else {}))
     world_hl = _world_half_cm(spec, beam_radius, beam_spot)
     radii = _tracking_radii(spec)
 
     parts: list[str] = [
         f"# Headless PhaseSpace cascade run -- design: {spec.name}",
         f"# walls={[(w.material, w.thickness_cm) for w in spec.walls]}  "
-        f"phi={phi_mv} MV  histories~{per_source * n_src}  horizon={horizon_deg or 0:g} deg",
+        f"phi={phi_mv} MV  histories~{per_source * n_src}  horizon={horizon_deg or 0:g} deg"
+        + (f"  ORBIT moon_block={moon_block:g}" if orbit else ""),
         "",
         f"i:Ts/Seed = {seed}",
         "i:Ts/NumberOfThreads = 1",
@@ -461,19 +485,24 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         f"d:Ge/World/HLZ = {world_hl:.1f} cm",
         'b:Ge/World/Invisible = "true"',
         "",
+    ]
+    if orbit:
+        parts += ["# ORBIT: free-flying closed module, no lunar ground", ""]
+    else:
         # Regolith site: the environment include leaves RegolithL*/Material unset
         # (TOPAS 3.9 has no string-to-string links), so every run must assign
         # them before the include, exactly as bridge.build_run does.
-        f"# Regolith site ({spec.regolith_site})",
-        *(f's:Ge/RegolithL{i}/Material = "{m}"'
-          for i, m in enumerate(regolith_layer_materials(spec.regolith_site), 1)),
-        "",
-        geometry.build_geometry(spec),
+        parts += [f"# Regolith site ({spec.regolith_site})",
+                  *(f's:Ge/RegolithL{i}/Material = "{m}"'
+                    for i, m in enumerate(regolith_layer_materials(spec.regolith_site), 1)),
+                  ""]
+    parts += [
+        geometry.build_geometry(spec, orbit=orbit),
         "",
         "# --- concentric vacuum tracking shells ---",
     ]
     for i, r in enumerate(radii):
-        parts.append(_shell(f"T{i}", r))
+        parts.append(_shell(f"T{i}", r, dtheta=180.0 if orbit else 90.0))
     parts.append("\n# --- inward GCR proton sky (the dose runs' gcr_block) ---")
     parts.append(sky_src)
     parts.append("\n# --- PhaseSpace scorers (tracking shells + wall layers) ---")
@@ -483,7 +512,7 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         parts.append(_phasespace(f"W{i}", f"{wname}/AnySurface"))
     # ground part of the shower: crossings of the regolith layer boundaries
     # (z = 0, -22, -71, -300 cm; the component boxes come from the include)
-    for i in (1, 2, 3):
+    for i in ((1, 2, 3) if not orbit else ()):
         parts.append(_phasespace(f"G{i}", f"RegolithL{i}/AnySurface"))
     parts.append("\nincludeFile = lunar_environment.txt\n")
 
@@ -495,7 +524,8 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
 def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.0,
                 seed: int = 1, open_html: bool = False,
                 colour_by: str = "family", show: str = "all",
-                horizon_deg: float = 0.0) -> Path:
+                horizon_deg: float = 0.0, orbit: bool = False,
+                moon_block: float = 0.0) -> Path:
     """End-to-end: build + run (headless) + render the cascade HTML for `spec`.
 
     Returns the path to cascade.html (open it in a browser; also embeds in Dash
@@ -507,7 +537,8 @@ def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.
         run_dir = TOPAS_ROOT / f"cascade_{spec.name}"
     run_dir = Path(run_dir)
     param_file = build_cascade_run(spec, run_dir, n_histories, phi_mv, seed,
-                                   horizon_deg=horizon_deg)
+                                   horizon_deg=horizon_deg, orbit=orbit,
+                                   moon_block=moon_block)
 
     env = dict(os.environ, TOPAS_G4_DATA_DIR=G4)
     proc = subprocess.run([str(TOPAS_BIN), param_file.name], cwd=run_dir,
@@ -517,6 +548,7 @@ def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.
         raise RuntimeError(f"TOPAS cascade run failed (rc={proc.returncode}):\n{tail}")
 
     html = write_html(run_dir, spec=spec, colour_by=colour_by, show=show,
+                      orbit=orbit,
                       title=f"{spec.name}: GCR radiation cascade "
                             f"({spec.areal_density_gcm2():.0f} g/cm2 shielding)")
     if open_html:
