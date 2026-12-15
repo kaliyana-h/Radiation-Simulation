@@ -260,11 +260,18 @@ def _dome(spec: HabitatSpec, orbit: bool = False) -> tuple[str, list[str]]:
     return "\n".join(lines), wall_names
 
 
-def _cylinder(spec: HabitatSpec) -> tuple[str, list[str]]:
+def _cylinder(spec: HabitatSpec, orbit: bool = False) -> tuple[str, list[str]]:
     """Vertical cylinder: barrel side walls (base on the ground at z=0) plus a
     flat, layered roof of stacked caps. Mirrors habitat_cylinder.txt, generalised
-    to an arbitrary wall stack."""
-    lines: list[str] = ["# --- Habitat: vertical cylinder (parametric) ---"]
+    to an arbitrary wall stack.
+
+    orbit=True closes the module (no ground to stand on): a floor of the same
+    layered stack mirrors the roof below z=0 (`Floor{i}`), and the outer gauge
+    becomes a closed sphere. The crew lining stays barrel + roof (the floor face
+    is not lined, as on the surface), so skin weighting is unchanged."""
+    lines: list[str] = ["# --- Habitat: closed cylindrical module, orbit (parametric) ---"
+                        if orbit else
+                        "# --- Habitat: vertical cylinder (parametric) ---"]
     wall_names: list[str] = []
     H = spec.effective_height_cm
     inner = spec.inner_radius_cm
@@ -288,6 +295,11 @@ def _cylinder(spec: HabitatSpec) -> tuple[str, list[str]]:
         cap_z = H + (ri - inner) + t / 2.0       # bottom of this cap sits at z=H+(below)
         lines.append(_cyl_block(cname, "World", topas_mat, 0.0, outer,
                                 t / 2.0, cap_z, colour))
+        if orbit:   # floor: the roof mirrored through z=0 (innermost highest)
+            fname = f"Floor{i}"
+            wall_names.append(fname)
+            lines.append(_cyl_block(fname, "World", topas_mat, 0.0, outer,
+                                    t / 2.0, -((ri - inner) + t / 2.0), colour))
 
     # fluence scorer shells (thin air cylinders just inside / outside the barrel)
     lines.append("# fluence scorer shells (air)")
@@ -299,7 +311,8 @@ def _cylinder(spec: HabitatSpec) -> tuple[str, list[str]]:
     # shape and fluence_outside is shape-invariant (see _outer_gauge_radius).
     _rg = _outer_gauge_radius(spec)
     lines.append(_sphere_shell("OuterShell", "World", "G4_AIR",
-                               _rg, _rg + 2.0, "grey", style="Wireframe"))
+                               _rg, _rg + 2.0, "grey", style="Wireframe",
+                               dtheta=180.0 if orbit else 90.0))
 
     # holistic crew-dose shell: tissue lining the barrel side wall (see _dome)
     lines.append("# holistic crew-dose shell (tissue-equivalent inner-wall lining)")
@@ -494,24 +507,26 @@ _BUILDERS = {
 }
 
 
-ORBIT_SHAPES = ("dome",)
+ORBIT_SHAPES = ("dome", "cylinder")
+_ORBIT_BUILDERS = {"dome": lambda s: _dome(s, orbit=True),
+                   "cylinder": lambda s: _cylinder(s, orbit=True)}
 
 
 def check_orbit_shape(spec: HabitatSpec) -> None:
-    """Orbit mode closes the dome into a sphere; the other shapes are open-bottomed
-    (they sit on the regolith) and have no floor to close them yet."""
+    """Orbit mode closes the dome into a sphere and the cylinder with a floor that
+    mirrors its roof; the quonset and buried shapes are ground-bound."""
     if spec.shape not in ORBIT_SHAPES:
-        raise ValueError(f"orbit mode supports shapes {ORBIT_SHAPES} only (a closed "
-                         f"spherical module); {spec.shape!r} has no floor yet")
+        raise ValueError(f"orbit mode supports shapes {ORBIT_SHAPES} only (closed "
+                         f"free-flying modules); {spec.shape!r} needs the ground")
 
 
 def build_geometry(spec: HabitatSpec, orbit: bool = False) -> str:
     """Geometry + phantom parameter block for the given spec (orbit=True: the
-    closed free-flying module, dome only)."""
+    closed free-flying module: sphere or floored cylinder)."""
     spec.validate()
     if orbit:
         check_orbit_shape(spec)
-        geom, _wall_names = _dome(spec, orbit=True)
+        geom, _wall_names = _ORBIT_BUILDERS[spec.shape](spec)
         return geom
     builder = _BUILDERS.get(spec.shape)
     if builder is None:
@@ -523,7 +538,7 @@ def build_geometry(spec: HabitatSpec, orbit: bool = False) -> str:
     return geom
 
 
-def wall_component_names(spec: HabitatSpec) -> list[str]:
+def wall_component_names(spec: HabitatSpec, orbit: bool = False) -> list[str]:
     """Names of the engineered shielding components this design actually builds.
 
     Shape-dependent: a dome/cylinder emits `Wall{i}` barrels (cylinder adds `Cap{i}`
@@ -531,6 +546,9 @@ def wall_component_names(spec: HabitatSpec) -> list[str]:
     cascade viz scores a PhaseSpace on each, so it must ask for the real names rather
     than assume `Wall{i}` (which does not exist for the buried shape)."""
     spec.validate()
+    if orbit:   # the orbit cylinder adds Floor{i}
+        check_orbit_shape(spec)
+        return _ORBIT_BUILDERS[spec.shape](spec)[1]
     builder = _BUILDERS.get(spec.shape)
     if builder is None:
         raise NotImplementedError(f"shape {spec.shape!r} not generated yet")

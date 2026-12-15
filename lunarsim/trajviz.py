@@ -433,7 +433,8 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     orbit=True: the closed spherical module of the orbit dose runs -- no regolith
     (environment stripped by bridge.orbit_environment_text), a 4pi sky minus the
     Moon cone (gcr_block sky="full"), full-sphere tracking shells, no ground
-    scorers. Dome only; not combinable with a horizon.
+    scorers. Sphere (closed dome) or floored cylinder; not combinable with a
+    horizon.
     Returns the cascade.txt path.
     """
     from . import geometry
@@ -501,14 +502,19 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
         "",
         "# --- concentric vacuum tracking shells ---",
     ]
+    # orbit: outer shells close into full spheres; inner shells do too inside the
+    # closed sphere, but stay upper hemispheres in the orbit cylinder (a full
+    # inner sphere would cut through its Floor{i} caps below z=0)
+    n_inner = len(radii) - 3
     for i, r in enumerate(radii):
-        parts.append(_shell(f"T{i}", r, dtheta=180.0 if orbit else 90.0))
+        full = orbit and (i >= n_inner or spec.shape == "dome")
+        parts.append(_shell(f"T{i}", r, dtheta=180.0 if full else 90.0))
     parts.append("\n# --- inward GCR proton sky (the dose runs' gcr_block) ---")
     parts.append(sky_src)
     parts.append("\n# --- PhaseSpace scorers (tracking shells + wall layers) ---")
     for i in range(len(radii)):
         parts.append(_phasespace(f"T{i}", f"T{i}/AnySurface"))
-    for i, wname in enumerate(geometry.wall_component_names(spec)):
+    for i, wname in enumerate(geometry.wall_component_names(spec, orbit=orbit)):
         parts.append(_phasespace(f"W{i}", f"{wname}/AnySurface"))
     # ground part of the shower: crossings of the regolith layer boundaries
     # (z = 0, -22, -71, -300 cm; the component boxes come from the include)

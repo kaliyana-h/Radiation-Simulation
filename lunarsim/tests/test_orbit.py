@@ -119,10 +119,43 @@ class OrbitWorld(unittest.TestCase):
         self.assertRegex(orb, r"DTheta\s*=\s*180")
         self.assertEqual(surf, geometry.build_geometry(_al(), orbit=False))
 
-    def test_non_dome_refused(self):
-        for shape in ("cylinder", "buried"):
+    def test_ground_bound_shapes_refused(self):
+        for shape in ("quonset", "buried"):
             with self.assertRaises(ValueError):
                 geometry.build_geometry(_al(shape), orbit=True)
+            with self.assertRaises(ValueError):
+                geometry.check_orbit_shape(_al(shape))
+        for shape in ("dome", "cylinder"):
+            geometry.check_orbit_shape(_al(shape))
+
+    def test_closed_cylinder(self):
+        cyl = _al("cylinder")
+        surf = geometry.build_geometry(cyl)
+        orb = geometry.build_geometry(cyl, orbit=True)
+        # surface cylinder: unchanged, no floor, hemisphere gauge
+        self.assertEqual(surf, geometry.build_geometry(cyl, orbit=False))
+        self.assertNotRegex(surf, r"Ge/Floor\d+/")
+        self.assertRegex(surf, r"Ge/OuterShell/DTheta\s*=\s*90")
+        # orbit: floor caps mirror the roof caps, full-sphere gauge
+        self.assertRegex(orb, r"Ge/Floor0/")
+        self.assertRegex(orb, r"Ge/OuterShell/DTheta\s*=\s*180")
+        roof = float(re.search(r"d:Ge/Cap0/TransZ\s*=\s*(-?[\d.]+)", orb).group(1))
+        floor = float(re.search(r"d:Ge/Floor0/TransZ\s*=\s*(-?[\d.]+)", orb).group(1))
+        H = cyl.effective_height_cm
+        self.assertAlmostEqual(roof - H, -floor, places=3)
+        names = geometry.wall_component_names(cyl, orbit=True)
+        self.assertIn("Floor0", names)
+        self.assertNotIn("Floor0", geometry.wall_component_names(cyl))
+
+    def test_shell_mass_closes_the_module(self):
+        dome, cyl = _al(), _al("cylinder")
+        self.assertAlmostEqual(dome.shell_mass_kg(orbit=True),
+                               2 * dome.shell_mass_kg(), places=6)
+        cap = cyl.shell_mass_kg(orbit=True) - cyl.shell_mass_kg()
+        self.assertGreater(cap, 0.0)
+        # the added floor is the roof's mass: closed - open == open - barrel-only
+        self.assertAlmostEqual(cyl.shell_mass_kg(orbit=True) - cyl.shell_mass_kg(),
+                               dome.shell_mass_kg(), places=6)
 
     def test_environment_drops_regolith(self):
         src = bridge.ENV_INCLUDE.read_text()
@@ -273,6 +306,15 @@ class CascadeOrbit(unittest.TestCase):
         self.assertGreater(max(orb), 90.0)
         self.assertLess(max(orb), 180.0)
 
+    def test_orbit_cylinder_shells(self):
+        from lunarsim import trajviz
+        d = tempfile.mkdtemp()
+        run = trajviz.build_cascade_run(_al("cylinder"), d, n_histories=40,
+                                        orbit=True, moon_block=NRHO_F)
+        txt = run.read_text()
+        self.assertRegex(txt, r"Ge/Floor0/")
+        self.assertNotRegex(txt, r"s:Ge/RegolithL\d/Type")
+
     def test_surface_unchanged(self):
         raw, txt, _ = self._text()
         self.assertNotIn("ORBIT", raw[:2000])
@@ -340,3 +382,46 @@ class GuiOrbitHelpers(unittest.TestCase):
         self.assertTrue(job2.spe.orbit)
         self.assertAlmostEqual(job2.spe.sky_fraction, 1.0)
         self.assertNotEqual(job2.spe.event, sc.event)
+
+
+class GuiOrbitControls(unittest.TestCase):
+    """Location first: orbit offers only the closed modules and hides the
+    surface-only controls (regolith site, horizon, SPE sky)."""
+    @classmethod
+    def setUpClass(cls):
+        from lunarsim import gui
+        cls.g = gui
+
+    def test_shape_options(self):
+        g = self.g
+        orb = [o["value"] for o in g._shape_options("nrho")]
+        self.assertEqual(orb, ["cylinder", "dome"])
+        surf = [o["value"] for o in g._shape_options("surface")]
+        self.assertIn("quonset", surf)
+        self.assertIn("buried", surf)
+        self.assertIn("eva", surf)
+
+    def test_location_controls(self):
+        g = self.g
+        opts, shape, note, *styles = g._location_controls("nrho", "quonset")
+        self.assertEqual(shape, "cylinder")
+        self.assertTrue(all(s == {"display": "none"} for s in styles))
+        self.assertIn("Free-flying", note)
+        _, shape, _, *_ = g._location_controls("nrho", "dome")
+        self.assertIs(shape, g.no_update)
+        opts, shape, note, *styles = g._location_controls("surface", "cylinder")
+        self.assertIs(shape, g.no_update)
+        self.assertTrue(all(s == {} for s in styles))
+
+    def test_previews_have_no_ground_in_orbit(self):
+        g = self.g
+        for shape in ("dome", "cylinder"):
+            spec = _al(shape)
+            names = [t.name for t in g.wireframe_3d(spec, orbit=True).data]
+            self.assertNotIn("Ground level", names)
+            self.assertIn("Ground level", [t.name for t in g.wireframe_3d(spec).data])
+            surf = g.cross_section(spec)
+            orb = g.cross_section(spec, orbit=True)
+            self.assertTrue(any(sh.type == "rect" for sh in surf.layout.shapes))
+            self.assertFalse(any(sh.type == "rect" for sh in orb.layout.shapes))
+            self.assertLess(orb.layout.yaxis.range[0], 0.0)

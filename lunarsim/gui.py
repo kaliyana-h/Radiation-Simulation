@@ -268,6 +268,31 @@ def _orbit_caption(value) -> str:
     return f"{name} · Moon blocks {100 * f:.2g}% of sky · sky ×{2 * (1 - f):.3f} of surface"
 
 
+# Orbit shapes: closed free-flying modules (geometry.ORBIT_SHAPES). The dome closes
+# into a sphere; the cylinder gains a floor mirroring its roof. Quonset, buried and
+# the EVA suit are ground-bound / surface presets and are not offered in orbit.
+ORBIT_SHAPE_LABELS = {"cylinder": "Cylinder module (closed)",
+                      "dome": "Sphere module (closed)"}
+ORBIT_SHAPE_DEFAULT = "cylinder"
+
+
+def _location_note(value) -> str:
+    if _orbit_block(value) is None:
+        return "Habitat on the regolith; sky = upper hemisphere."
+    return ("Free-flying closed module: no ground, sky = full sphere less the "
+            "Moon's disc. Regolith site and site horizon do not apply; SPE "
+            "arrives from the whole sky. Indicative.")
+
+
+def _shape_options(value) -> list[dict]:
+    """Habitat-type dropdown options for a Location radio value."""
+    if _orbit_block(value) is not None:
+        return [{"label": ORBIT_SHAPE_LABELS[s], "value": s}
+                for s in ("cylinder", "dome")]
+    return ([{"label": SHAPE_LABELS[s], "value": s} for s in SHAPES]
+            + [{"label": SHAPE_LABELS["eva"], "value": "eva"}])
+
+
 # wall material the SPE depth kernel was transported through (dosimetry._spe_kernel_material)
 _SPE_KERNEL_LABEL = {"aluminium": "Al kernel", "polyethylene": "polyethylene kernel",
                      "evasuit": "EVA-suit kernel"}
@@ -502,10 +527,30 @@ def _arch_lines(r, HL, n_long=9, n_seg=40):
     return xs, ys, zs
 
 
-def wireframe_3d(spec: HabitatSpec) -> go.Figure:
+def _mirror_z(xs, ys, zs, z0=0.0):
+    """Reflect a None-gapped wireframe through the plane z=z0."""
+    return xs, ys, [None if z is None else 2 * z0 - z for z in zs]
+
+
+def _cat(a, b):
+    return tuple(list(p) + [None] + list(q) for p, q in zip(a, b))
+
+
+def wireframe_3d(spec: HabitatSpec, orbit: bool = False) -> go.Figure:
     ri, ro = spec.inner_radius_cm / 100.0, spec.outer_radius_cm / 100.0
     fig = go.Figure()
-    if spec.shape == "cylinder":
+    gx = gy = gz = None
+    if orbit and spec.shape == "cylinder":
+        # closed module: barrel z in [0, H], roof above and a mirrored floor below
+        H = spec.effective_height_cm / 100.0
+        T = spec.total_wall_cm / 100.0
+        xi, yi, zi = _cylinder_lines(ri, H)
+        xo, yo, zo = _cylinder_lines(ro, H + 2 * T)
+        zo = [None if z is None else z - T for z in zo]
+    elif orbit:                                         # dome -> closed sphere
+        xi, yi, zi = _cat(_hemisphere_lines(ri), _mirror_z(*_hemisphere_lines(ri)))
+        xo, yo, zo = _cat(_hemisphere_lines(ro), _mirror_z(*_hemisphere_lines(ro)))
+    elif spec.shape == "cylinder":
         H = spec.effective_height_cm / 100.0
         xi, yi, zi = _cylinder_lines(ri, H)
         xo, yo, zo = _cylinder_lines(ro, H + spec.total_wall_cm / 100.0)
@@ -542,8 +587,9 @@ def wireframe_3d(spec: HabitatSpec) -> go.Figure:
                   line=dict(color="#9aa7b3", width=2), name="Inner surface"))
     fig.add_trace(go.Scatter3d(x=xo, y=yo, z=zo, mode="lines",
                   line=dict(color=METRIC, width=2), name=outer_name))
-    fig.add_trace(go.Scatter3d(x=gx, y=gy, z=gz, mode="lines",
-                  line=dict(color=GROUND, width=1), name="Ground level"))
+    if gx is not None:
+        fig.add_trace(go.Scatter3d(x=gx, y=gy, z=gz, mode="lines",
+                      line=dict(color=GROUND, width=1), name="Ground level"))
     ax = dict(backgroundcolor=BG, gridcolor="#1d242d", zerolinecolor="#2a323d",
               color=MUTED, showspikes=False)
     fig.update_layout(
@@ -762,7 +808,74 @@ def _spec_sig(spec: HabitatSpec) -> str:
             + ";".join(f"{w.material}:{w.thickness_cm:.4f}" for w in spec.walls))
 
 
-def cross_section(spec: HabitatSpec, dose=None) -> go.Figure:
+def _annulus(ri, ro, colour, name):
+    th = [i * math.pi / 60 for i in range(121)]
+    xo = [ro * math.cos(t) for t in th]
+    yo = [ro * math.sin(t) for t in th]
+    xi = [ri * math.cos(t) for t in reversed(th)]
+    yi = [ri * math.sin(t) for t in reversed(th)]
+    return go.Scatter(x=xo + xi, y=yo + yi, fill="toself", mode="lines",
+                      line=dict(color=BG, width=0.5), fillcolor=colour,
+                      name=name, hoverinfo="name")
+
+
+def _orbit_layout(fig, span, y0, y1):
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor=BG, plot_bgcolor=BG,
+        margin=dict(l=10, r=10, t=10, b=10), height=470,
+        showlegend=True, legend=dict(font=dict(size=10), bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(visible=False, range=[-span, span], scaleanchor="y"),
+        yaxis=dict(visible=False, range=[y0, y1]))
+    return fig
+
+
+def _cross_sphere_orbit(spec: HabitatSpec, dose=None) -> go.Figure:
+    """Slice through a closed spherical module in free space (no ground)."""
+    fig = go.Figure()
+    outer = spec.outer_radius_cm
+    span = outer * 1.25
+    fig.add_shape(type="circle", x0=-spec.inner_radius_cm, x1=spec.inner_radius_cm,
+                  y0=-spec.inner_radius_cm, y1=spec.inner_radius_cm,
+                  fillcolor="#0b1d2e", line_width=0, layer="below")
+    for i, ((ri, ro), w) in enumerate(zip(spec.layer_radii_cm(), spec.walls)):
+        fig.add_trace(_annulus(ri, ro, MATERIALS[w.material]["colour"],
+                               f"L{i}: {w.material} {w.thickness_cm:g} cm"))
+    cz, pr = spec.crew_height_cm, spec.phantom_radius_cm   # matches geometry.py
+    _add_scorers(fig, spec, dose, cz, pr, lining_r=spec.inner_radius_cm,
+                 label_x=spec.inner_radius_cm * 0.62)
+    return _orbit_layout(fig, span, -span, span)
+
+
+def _cross_cylinder_orbit(spec: HabitatSpec, dose=None) -> go.Figure:
+    """Axial slice through a closed cylindrical module: barrel, roof and a floor
+    mirroring the roof (geometry._cylinder(orbit=True)); no ground."""
+    fig = go.Figure()
+    inner, outer = spec.inner_radius_cm, spec.outer_radius_cm
+    H, T = spec.effective_height_cm, spec.total_wall_cm
+    span = outer * 1.25
+    fig.add_trace(_rect_trace(-inner, inner, 0, H, "#0b1d2e", "interior", legend=False))
+    for i, ((ri, ro), w) in enumerate(zip(spec.layer_radii_cm(), spec.walls)):
+        c = MATERIALS[w.material]["colour"]
+        lab = f"L{i}: {w.material} {w.thickness_cm:g} cm"
+        fig.add_trace(_rect_trace(ri, ro, 0, H, c, lab))
+        fig.add_trace(_rect_trace(-ro, -ri, 0, H, c, lab, legend=False))
+        below = ri - inner
+        fig.add_trace(_rect_trace(-outer, outer, H + below, H + below + w.thickness_cm,
+                                  c, lab, legend=False))                  # roof cap
+        fig.add_trace(_rect_trace(-outer, outer, -below - w.thickness_cm, -below,
+                                  c, lab, legend=False))                  # floor cap
+    cz, pr = spec.crew_height_cm, spec.phantom_radius_cm
+    _add_scorers(fig, spec, dose, cz, pr, lining_r=inner,
+                 label_x=inner * 0.55, lining_y=H * 0.80)
+    pad = (H + 2 * T) * 0.08
+    return _orbit_layout(fig, span, -T - pad, H + T + pad)
+
+
+def cross_section(spec: HabitatSpec, dose=None, orbit: bool = False) -> go.Figure:
+    if orbit and spec.shape == "cylinder":
+        return _cross_cylinder_orbit(spec, dose)
+    if orbit:
+        return _cross_sphere_orbit(spec, dose)
     if spec.shape == "cylinder":
         return _cross_cylinder(spec, dose)
     if spec.shape == "buried":
@@ -916,17 +1029,29 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
                   "marginTop": "8px"}),
     html.Hr(style={"borderColor": BORDER, "margin": "16px 0"}),
 
+    html.Div("Location", style={**SECTION, "marginTop": "0"}),
+    dcc.RadioItems(id="orbit-select", value=ORBIT_DEFAULT,
+                   options=[{"label": f" {name}: {cap}", "value": v}
+                            for v, name, cap, _ in ORBIT_PRESETS],
+                   style={"color": INK, "fontSize": "13px"},
+                   labelStyle={"display": "flex", "alignItems": "center",
+                               "marginBottom": "6px", "color": INK},
+                   inputStyle={"marginRight": "8px", "accentColor": ACCENT}),
+    html.Div(id="orbit-note", children=_location_note(ORBIT_DEFAULT),
+             style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
+                    "margin": "4px 0 0"}),
+
     html.Div("Habitat Geometry", style=SECTION),
     html.Div("Habitat type", style=FIELD_LABEL),
     dcc.Dropdown(id="shape", value="dome", clearable=False,
-                 options=([{"label": SHAPE_LABELS[s], "value": s} for s in SHAPES]
-                          + [{"label": SHAPE_LABELS["eva"], "value": "eva"}]),
+                 options=_shape_options(ORBIT_DEFAULT),
                  style={"marginBottom": "16px"}),
+    html.Div(id="regolith-field", children=[   # surface only (_location_controls)
     html.Div("Regolith site", style=FIELD_LABEL),
     dcc.Dropdown(id="regolith-site", value="mare", clearable=False,
                  options=[{"label": SITE_LABELS[s], "value": s}
                           for s in REGOLITH_SITES],
-                 style={"marginBottom": "16px"}),
+                 style={"marginBottom": "16px"})]),
     # Geometry + wall-stack editor. Hidden as a group when the EVA preset is
     # selected (its geometry and suit wall are fixed -- see _geo_controls_vis).
     html.Div(id="geo-controls", children=[
@@ -1005,19 +1130,7 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
                     "margin": "4px 0 0"}),
 
-    html.Div("Location", style=SECTION),
-    dcc.RadioItems(id="orbit-select", value=ORBIT_DEFAULT,
-                   options=[{"label": f" {name}: {cap}", "value": v}
-                            for v, name, cap, _ in ORBIT_PRESETS],
-                   style={"color": INK, "fontSize": "13px"},
-                   labelStyle={"display": "flex", "alignItems": "center",
-                               "marginBottom": "6px", "color": INK},
-                   inputStyle={"marginRight": "8px", "accentColor": ACCENT}),
-    html.Div("Orbit: free-flying dome module, no ground, sky = full sphere less the "
-             "Moon's disc. Dome only; site horizon does not apply. Indicative.",
-             style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
-                    "margin": "4px 0 0"}),
-
+    html.Div(id="horizon-section", children=[   # surface only (_location_controls)
     html.Div("Site Horizon", style=SECTION),
     dcc.RadioItems(id="horizon-select", value=HORIZON_DEFAULT,
                    options=[{"label": f" {name}: {cap}", "value": v}
@@ -1029,7 +1142,7 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
     html.Div("Terrain blocking the low sky. GCR: open sky × (1 − sin α). "
              "SPE: credited for domes only. Rim albedo not modelled.",
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
-                    "margin": "4px 0 0"}),
+                    "margin": "4px 0 0"})]),
 
     html.Div("SPE Design Event", style=SECTION),
     dcc.RadioItems(id="spe-select", value=SPE_DEFAULT,
@@ -1042,6 +1155,7 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
     html.Div("Defines the acute case. Used only when the scenario includes an SPE.",
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
                     "margin": "4px 0 0"}),
+    html.Div(id="spe-sky-section", children=[   # surface only (_location_controls)
     dcc.RadioItems(id="spe-sky", value=SPE_SKY_DEFAULT,
                    options=[{"label": f" {name}: {cap}", "value": v}
                             for v, name, cap in SPE_SKY_PRESETS],
@@ -1051,7 +1165,7 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
                    inputStyle={"marginRight": "8px", "accentColor": ACCENT}),
     html.Div("Event arrival. The dose scales linearly: beamed is exactly 2× isotropic.",
              style={"color": MUTED, "fontSize": "11px", "lineHeight": "1.5",
-                    "margin": "4px 0 0"}),
+                    "margin": "4px 0 0"})]),
 
     html.Div("Scoring Conditions", style=SECTION),
     html.Div(id="scoring-conditions", style={**CARD, "padding": "12px"}),
@@ -1418,6 +1532,31 @@ def _geo_controls_vis(shape):
     return {"display": "block"}, {"display": "none"}
 
 
+@app.callback(
+    Output("shape", "options"),
+    Output("shape", "value", allow_duplicate=True),
+    Output("orbit-note", "children"),
+    Output("regolith-field", "style"),
+    Output("horizon-section", "style"),
+    Output("spe-sky-section", "style"),
+    Input("orbit-select", "value"),
+    State("shape", "value"),
+    prevent_initial_call=True)
+def _location_controls(orbit, shape):
+    """Location drives what the rest of the sidebar offers. In orbit only the
+    closed modules (cylinder default, sphere) are offered, and the surface-only
+    controls -- regolith site, site horizon, SPE sky -- are hidden (they are
+    ignored by an orbit run). Back on the surface every shape returns."""
+    in_orbit = _orbit_block(orbit) is not None
+    hide = {"display": "none"} if in_orbit else {}
+    if in_orbit and shape not in ORBIT_SHAPE_LABELS:
+        new_shape = ORBIT_SHAPE_DEFAULT
+    else:
+        new_shape = no_update
+    return (_shape_options(orbit), new_shape, _location_note(orbit),
+            hide, hide, hide)
+
+
 # EVA / spacesuit designs carry a pressure-garment laminate (~0.5-1 g/cm^2). When a
 # suit-calibrated thin-wall kernel is shipped the design folds against it and gets a
 # CALIBRATED number (green banner); without one it falls back to the aluminium kernel
@@ -1455,10 +1594,11 @@ def _eva_warning(spec):
     Input("burial-slider", "value"),
     Input("regolith-site", "value"),
     Input("phi-select", "value"),
+    Input("orbit-select", "value"),
     State({"type": "layer-mat", "index": ALL}, "id"),
     State("active-rows", "data"))
 def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, phi,
-          ids, active):
+          orbit, ids, active):
     r_label = f"{float(inner_r or 2.5):.2f}"
     layers = _layers_from_components(mats, ids, thks, active)
     if not any(L["t"] > 0 for L in layers):
@@ -1475,23 +1615,28 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
 
     # Only overlay dose that was actually scored against THIS geometry.
     dose = overlay if (overlay and overlay.get("sig") == _spec_sig(spec)) else None
-    fig = wireframe_3d(spec) if view_mode == "wire" else cross_section(spec, dose)
+    in_orbit = (_orbit_block(orbit) is not None
+                and spec.shape in ORBIT_SHAPE_LABELS)
+    label = (ORBIT_SHAPE_LABELS if in_orbit else SHAPE_LABELS)[spec.shape]
+    fig = (wireframe_3d(spec, orbit=in_orbit) if view_mode == "wire"
+           else cross_section(spec, dose, orbit=in_orbit))
     if view_mode == "wire":
-        title = f"3-D Habitat Model — {SHAPE_LABELS[spec.shape]}"
+        title = f"3-D {'Module' if in_orbit else 'Habitat'} Model — {label}"
     elif dose:
-        title = (f"Dose Cross-section — {SHAPE_LABELS[spec.shape]} "
-                 f"· {dose.get('scenario', '')}")
+        title = f"Dose Cross-section — {label} · {dose.get('scenario', '')}"
     else:
-        title = f"Shielding Cross-section — {SHAPE_LABELS[spec.shape]}"
+        title = f"Shielding Cross-section — {label}"
 
     stack = " + ".join(f"{w.thickness_cm * 10:g} mm {w.material}" for w in spec.walls)
     if _is_suit(spec):
         subtitle = (f"EVA suit dose rate · {stack} · φ={int(round(float(phi)))} MV "
                     "· scored per hour suited")
     else:
-        subtitle = (f"Radiation protection score · {SHAPE_LABELS[spec.shape]} "
+        where = (_orbit_caption(orbit).split(" · ")[0] if in_orbit
+                 else "lunar mission")
+        subtitle = (f"Radiation protection score · {label} "
                     f"| {stack} · φ={int(round(float(phi)))} MV · "
-                    f"{SCORING_MISSION_DAYS}-day lunar mission")
+                    f"{SCORING_MISSION_DAYS}-day {where}")
 
     params = [
         _kv("Inner radius", f"{spec.inner_radius_cm / 100:.2f} m"),
@@ -1509,7 +1654,7 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
     if spec.shape != "buried":
         params.append(_kv("Outer radius", f"{spec.outer_radius_cm / 100:.2f} m"))
     params += [
-        _kv("Shell mass", f"{spec.shell_mass_kg() / 1000:.1f} t"),
+        _kv("Shell mass", f"{spec.shell_mass_kg(orbit=in_orbit) / 1000:.1f} t"),
         _kv("Mission", "rate per hour suited" if _is_suit(spec)
             else f"{SCORING_MISSION_DAYS} days"),
     ]
@@ -1646,14 +1791,13 @@ def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, buri
     f_moon = _orbit_block(orbit)
     if f_moon is not None:
         # Free-flying module: no ground, full-sphere sky less the Moon's disc.
-        # Dome only (geometry.check_orbit_shape); a site horizon has no meaning.
-        if _horizon_deg(horizon):
-            return no_update, True, ("⚠ Site horizon applies on the surface only. "
-                                     "Set it to Open plain for an orbit run.")
+        # Closed modules only (geometry.check_orbit_shape: sphere or floored
+        # cylinder). The site horizon is hidden in orbit and ignored here.
         try:
             check_orbit_shape(spec)
         except ValueError:
-            return no_update, True, "⚠ Orbit runs support the dome shape only."
+            return no_update, True, ("⚠ Orbit runs support the closed cylinder or "
+                                     "sphere module only.")
         tier = _dc_replace(tier, orbit=True, moon_block=float(f_moon))
     elif _horizon_deg(horizon):
         tier = _dc_replace(tier, horizon_deg=_horizon_deg(horizon))
@@ -2929,11 +3073,12 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
     L = [f"# Lunar habitat radiation report — {spec.name}",
          f"_Generated {stamp}_", "",
          "## Design",
-         f"- Shape: {SHAPE_LABELS.get(spec.shape, spec.shape)}",
+         f"- Shape: {(ORBIT_SHAPE_LABELS if _job_orbit_kw(job) else SHAPE_LABELS).get(spec.shape, spec.shape)}",
          f"- Inner radius: {spec.inner_radius_cm / 100:.2f} m",
          f"- Wall stack (innermost first): {stack}",
          f"- Areal density: {spec.areal_density_gcm2():.1f} g/cm²",
-         f"- Shell mass: {spec.shell_mass_kg() / 1000:.1f} t", ""]
+         f"- Shell mass: {spec.shell_mass_kg(orbit=bool(_job_orbit_kw(job))) / 1000:.1f} t",
+         ""]
 
     if gcr is not None and spe is not None:
         L += ["> Two independent gates — the acute solar event and the chronic GCR "

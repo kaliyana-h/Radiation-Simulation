@@ -244,9 +244,12 @@ class HabitatSpec:
         return wall
 
     # ---- mass estimate (for the dose-vs-mass trade-off) -------------
-    def shell_mass_kg(self) -> float:
+    def shell_mass_kg(self, orbit: bool = False) -> float:
         """Mass of the wall stack only (crude shell-volume estimate, kg).
-        Dome = hemispherical shell; cylinder/quonset = barrel + caps approx."""
+        Dome = hemispherical shell; cylinder/quonset = barrel + caps approx.
+        orbit=True: the closed free-flying module (geometry orbit builders) --
+        the dome becomes a full sphere (x2) and the cylinder gains a floor that
+        mirrors its roof (one more cap term)."""
         import math
         mass = 0.0
         h = self.effective_height_cm
@@ -260,10 +263,11 @@ class HabitatSpec:
             return mass / 1000.0
         for (ri, ro), w in zip(self.layer_radii_cm(), self.walls):
             rho = MATERIALS[w.material]["density"]          # g/cm^3
+            cap = (2.0 / 3.0) * math.pi * (ro**3 - ri**3)
             if self.shape == "dome":
-                vol = (2.0 / 3.0) * math.pi * (ro**3 - ri**3)          # half sphere shell
+                vol = cap * (2.0 if orbit else 1.0)          # half (orbit: full) sphere shell
             elif self.shape == "cylinder":
-                vol = math.pi * (ro**2 - ri**2) * h + (2.0/3.0)*math.pi*(ro**3 - ri**3)
+                vol = math.pi * (ro**2 - ri**2) * h + cap * (2.0 if orbit else 1.0)
             else:  # quonset: half-cylinder arch + two semicircular end walls
                 vol = 0.5 * math.pi * (ro**2 - ri**2) * h + (2.0/3.0)*math.pi*(ro**3 - ri**3)
             mass += rho * vol            # g
