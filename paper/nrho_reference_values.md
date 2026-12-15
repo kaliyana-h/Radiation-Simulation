@@ -32,11 +32,13 @@ New PDFs are in `paper/Resources/_incoming_nrho/` pending user vetting.
 
 | Mission | Shielding | D | ⟨Q⟩ | H | Source |
 |---|---|---|---|---|---|
-| Artemis I, Orion HPU | median 40.5–45 g/cm² | 0.42 mGy/d water | 2.3 | 0.96 mSv/d | LIT George 2024 Nature |
+| Artemis I, Orion HPU | median 40.5–45 g/cm² | 0.42 mGy/d water | 2.3 | 0.96 mSv/d | LIT George et al. 2024, Nature 634, 48 (published PDF checked 2026-12-15: ⟨Q⟩ 2.30/2.63/3.06, H 0.96–1.24 mSv/d p.4; medians 25 HSU2 / 45 HPU p.4) |
 | Artemis I, HSU1 (storm shelter) | median 35.1 | 0.41 | 2.6 | 1.06 | LIT George 2024 |
 | Artemis I, HSU2 (cabin) | median 25 | 0.40 | 3.1 | 1.24 | LIT George 2024 |
-| BioSentinel | median 8.9 (min 1.4) | 0.276 mGy/d Si (HZETRN 0.287) | – | – | LIT Slaba 2025 npj Microgravity |
+| BioSentinel | median 8.9 (min 1.4) | 0.276 mGy/d Si (HZETRN 0.287) | – | – | LIT Slaba et al. 2025, npj Microgravity 11:6, Table p.4–5 (same table: Orion HPU/HSU1/HSU2 0.336/0.328/0.320 mGy/d Si, model +3–4%) |
 | MSL/RAD cruise, Dec 2011 – Jul 2012 | mean ~16 g/cm² (30% <5) | 0.332 mGy/d Si; 0.458 water | 3.82 | 1.75 ± 0.30 mSv/d | LIT Guo 2015 (citing Zeitlin 2013) |
+| MSL/RAD cruise, quiet GCR | as above | 0.461 ± 0.092 mGy/d plastic; ~0.481 tissue | 3.82 ± 0.25 | 1.84 mSv/d | LIT Guo et al. 2015, Radiat. Prot. Dosim. 166, 290, p.2–3 (different averaging from the row above; same mission) |
+| Low lunar orbit (CRaTER) | – | – | – | 1.55 mSv/d | LIT George 2024 p.5 table, citing Schwadron et al. 2018 Space Weather 16 ("Update on the worsening particle radiation environment observed by CRaTER"); time frame of the 1.55 not checked in Schwadron itself |
 | CRaTER near free space, 2009 min | 0.22 g/cm² | 16.5 cGy/yr Si | – | – | LIT Schwadron 2012 |
 
 Si→water factors differ by paper (Artemis 1.24, CRaTER 1.33, RAD ~1.38): compare
@@ -105,4 +107,5 @@ flood there; the 22.6 is the kernel anchor value.
 
 NRHO inclination; Slaba Fig. 16 geometry and Q; Cucinotta Table 2.8 φ and Q;
 NTRS 20040100724 Q and year; ERSA/IDA placement; Liulin-MO TGO; Schwadron 2018
-LLO 1.55 mSv/d frame; all graph-read values.
+LLO 1.55 mSv/d time frame (value itself LIT via George 2024); all graph-read values.
+Zeitlin et al. 2013 Science 340, 1080 (RAD cruise original) not in Resources: quoted via Guo 2015.
