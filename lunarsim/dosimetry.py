@@ -605,13 +605,34 @@ def sky_open_fraction(horizon_deg: float = 0.0) -> float:
     return 1.0 - math.sin(math.radians(a))
 
 
+def orbit_sky_factor(moon_block: float = 0.0) -> float:
+    """Open sky of a free-flying orbit relative to the surface's open 2pi plain:
+    2(1 - f), f = fraction of 4pi the Moon blocks (orbit-averaged). Must equal
+    make_source.full_sky_factor (tested). NRHO f ~ 0.0015 -> 1.997."""
+    f = float(moon_block or 0.0)
+    if not 0.0 <= f < 0.5:
+        raise ValueError(f"moon_block must be in [0, 0.5), got {f!r}")
+    return 2.0 * (1.0 - f)
+
+
 def _sky_open(result) -> float:
-    """f_open for a flood RunResult. The masked source keeps the same total
+    """Sky factor for a flood RunResult. The masked source keeps the same total
     histories on the open sky only, and the outer gauge counts every launched
     primary, so the per-gauge-fluence dose is a per-OPEN-sky-primary estimate:
     the real rate is that times f_open (primaries per steradian held at the
-    open-plain value). Exactly 1.0 for an unmasked run."""
-    h = getattr(getattr(result, "tier", None), "horizon_deg", 0.0) or 0.0
+    open-plain value). Exactly 1.0 for an unmasked surface run.
+
+    Orbit (tier.orbit): the full-sphere source spreads the same histories over
+    4pi(1-f); the closed OuterShell gauge reads the same fluence per primary as
+    the hemisphere gauge did (its chord set is inversion-symmetric), so the
+    per-primary dose times 2(1-f) holds the per-steradian GCR intensity at the
+    surface value. CAL (0.94932) was anchored on the surface, where the gauge
+    also saw lunar albedo; that small contamination is absent in orbit -- the
+    orbit number is indicative until checked against 2x the no-floor kernel."""
+    tier = getattr(result, "tier", None)
+    if getattr(tier, "orbit", False):
+        return orbit_sky_factor(getattr(tier, "moon_block", 0.0))
+    h = getattr(tier, "horizon_deg", 0.0) or 0.0
     return sky_open_fraction(h) if h else 1.0
 
 
@@ -643,9 +664,26 @@ def spe_horizon_factor(scenario, spec) -> tuple:
     return 1.0, "not credited (shape)"
 
 
+def spe_orbit_scenario(scenario, moon_block: float = 0.0):
+    """The SPE scenario for a free-flying module: an isotropic event arrives from
+    the whole sky the Moon leaves open, so the fluence share is 1 - f (twice the
+    surface's 0.5 at NRHO). The depth kernel is a spherical shell, so it needs no
+    other change; the beamed bound (1.0) is then practically the same number.
+    Horizon cleared: there is no ground. Use f = 0 for design: an event is not
+    orbit-averaged, and one arriving near apolune sees essentially the whole sky
+    (f = 0 is at most ~8% high, if it struck at perilune)."""
+    f = float(moon_block or 0.0)
+    orbit_sky_factor(f)                                   # validates 0 <= f < 0.5
+    return dataclasses.replace(scenario, sky_fraction=1.0 - f, horizon_deg=0.0,
+                               orbit=True)
+
+
 def horizon_stamp(tier) -> dict:
-    """Provenance extra for a masked run; empty for the open plain (old rows,
-    which carry no horizon= key, are therefore read as 0)."""
+    """Provenance extra for a masked or orbit run; empty for the open plain (old
+    rows, which carry no horizon= / orbit= key, are therefore read as surface)."""
+    if getattr(tier, "orbit", False):
+        return {"orbit": True,
+                "moon_block": float(getattr(tier, "moon_block", 0.0) or 0.0)}
     h = getattr(tier, "horizon_deg", 0.0) or 0.0
     return {"horizon_deg": float(h)} if h else {}
 
@@ -1435,7 +1473,8 @@ def _thinwall_fold_point(point: dict, phi_MV: float, organs: list) -> dict:
     return {"HI": HI, "HD": HD, "HIvar": HIvar, "Evar": Evar, "per_species": per_species}
 
 
-def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = None) -> dict:
+def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = None,
+                      vacuum: bool = False) -> dict:
     """Thin-wall phantom-matched GCR fold, interpolated to the design's areal density.
 
     Folds each aluminium anchor (pure arithmetic, no MC) at phi_MV, then interpolates
@@ -1474,6 +1513,11 @@ def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = Non
             model = dataclasses.replace(model, perelement="none")
         kernel_path = _gcr_thinwall_kernel_path(material)
         K = _load_gcr_thinwall_kernel(material)
+    if vacuum:
+        # Orbit: no regolith under the module, so fold the kernel as transported in
+        # vacuum -- the *_prefloor.json backup kept when the floor lift was promoted
+        # (2026-12-14). A kernel that never carried a lift is already vacuum.
+        kernel_path, K = _vacuum_kernel(kernel_path, K)
     organs = K["meta"]["organs"]
     # Interpolation below assumes anchors are in ascending areal density. Kernels
     # do not all store them sorted -- the EVA kernel puts the 0.0 bare-phantom
@@ -1624,6 +1668,30 @@ def _gcr_fold_material(spec) -> str:
     return _gcr_calibration_material(spec)
 
 
+@functools.lru_cache(maxsize=None)
+def _load_kernel_file(path: str) -> dict:
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def _vacuum_kernel(kernel_path: Path, K: dict):
+    """(path, kernel) without the regolith-albedo floor lift. A lifted kernel
+    (meta.floor_lift present) is swapped for its <stem>_prefloor.json sibling; a
+    lifted kernel whose backup is missing raises rather than silently folding the
+    surface albedo into an orbit dose."""
+    if not K.get("meta", {}).get("floor_lift"):
+        return kernel_path, K
+    pre = kernel_path.with_name(kernel_path.stem + "_prefloor.json")
+    if not pre.exists():
+        raise FileNotFoundError(
+            f"{kernel_path.name} carries a regolith floor lift but {pre.name} (the "
+            "vacuum kernel an orbit fold needs) is missing")
+    Kp = _load_kernel_file(str(pre))
+    if Kp.get("meta", {}).get("floor_lift"):
+        raise ValueError(f"{pre.name} still carries a floor lift")
+    return pre, Kp
+
+
 def gcr_floor_lift(spec) -> Optional[str]:
     """Regolith-albedo status of the thin-wall kernel this design folds on:
     'measured' (Al: lift measured by paper/kernel_floor_probe.py, promoted
@@ -1662,7 +1730,9 @@ def _gcr_thinwall_calibrated(spec) -> bool:
 
 def assess_gcr_thinwall(spec, mission_days: float = 365.0,
                         phi_MV: float = 400.0,
-                        horizon_deg: float = 0.0) -> Optional[DoseAssessment]:
+                        horizon_deg: float = 0.0,
+                        orbit: bool = False,
+                        moon_block: float = 0.0) -> Optional[DoseAssessment]:
     """Thin-wall phantom-matched effective dose as a DoseAssessment (drops into the
     same GCR display path as the flood assessment).
 
@@ -1677,10 +1747,17 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
     g/cm^2 gate the wall attenuation barely depends on slant, so the masked rays
     carried their solid-angle share of the dose (the flood A/B matched 1 - sin alpha
     on dome al19/al54, 2026-12-03). It is untested on the kernel itself and the GUI
-    shows it as indicative. Stamped horizon_deg in the provenance."""
-    f = fold_gcr_thinwall(spec, phi_MV)
+    shows it as indicative. Stamped horizon_deg in the provenance.
+
+    orbit=True (free-flying module, CANDIDATE): folds the vacuum (no floor-lift)
+    kernel and scales by 2(1 - moon_block). Exact for the kernel's geometry -- a
+    spherical shell around concentric organ shells, no ground -- since the 4pi
+    sky is two mirror-image 2pi skies. Not combinable with a horizon."""
     h = float(horizon_deg or 0.0)
-    fo = sky_open_fraction(h) if h else 1.0
+    if orbit and h:
+        raise ValueError("orbit and a site horizon are mutually exclusive")
+    f = fold_gcr_thinwall(spec, phi_MV, vacuum=orbit)
+    fo = orbit_sky_factor(moon_block) if orbit else (sky_open_fraction(h) if h else 1.0)
     D_eff, E = f["D_eff_gy_s"] * fo, f["E_sv_s"] * fo
     if D_eff <= 0 or E <= 0:
         return None
@@ -1707,7 +1784,9 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
         provenance=provenance(f["model"], engine="kernel",
                               kernel=f["kernel_path"].name,
                               kernel_sha=_file_digest(f["kernel_path"]),
-                              **({"horizon_deg": h} if h else {})),
+                              **({"horizon_deg": h} if h else {}),
+                              **({"orbit": True, "moon_block": float(moon_block or 0.0)}
+                                 if orbit else {})),
     )
 
 
@@ -2161,6 +2240,7 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
     folded = sky * sum(w for pts in weights for _t, w in pts)
     return {"shells": shells, "folded_cm2": folded, "r0_MV": r0,
             "sky_fraction": sky / hfac, "horizon_factor": hfac, "horizon_mode": hmode,
+            "orbit": bool(getattr(scenario, "orbit", False)),
             "horizon_deg": float(getattr(scenario, "horizon_deg", 0.0) or 0.0),
             "spectrum": model,
             "spectrum_label": ms.spe_spectrum_label(scenario.event, model, r0, e0),
@@ -2365,6 +2445,7 @@ class SPEAssessment:
     kernel_max_gcm2: Optional[float] = None   # thickest depth in the kernel grid
     sky_fraction: float = 0.5                 # 0.5 isotropic / 1.0 beamed upper bound
     horizon_deg: float = 0.0                  # site horizon elevation (0 = open plain)
+    orbit: bool = False                       # free-flying module (spe_orbit_scenario)
     horizon_factor: float = 1.0               # multiplies the sky fraction (spe_horizon_factor)
     horizon_mode: str = "open"
     material_indicative: bool = False         # <80% of the column Al-equivalent
@@ -2437,6 +2518,9 @@ class SPEAssessment:
 
     @property
     def sky_label(self) -> str:
+        if self.orbit:
+            return (f"orbit, event from the whole open sky "
+                    f"(sky fraction {self.sky_fraction:.4g})")
         if self.sky_fraction >= 1.0:
             return "beamed event, upper bound (sky fraction 1.0)"
         if self.sky_fraction == 0.5:
@@ -2536,6 +2620,12 @@ class SPEAssessment:
         if (self.horizon_deg or 0.0) > 0.0:
             r.append("the factor was measured under an open sky; a horizon removes "
                      "low-elevation dose from the average more than from the top")
+        if self.orbit:
+            r.append("in orbit the event arrives from the whole sky, so no side of the "
+                     "body is favoured; the most-exposed value is the body average, "
+                     "and the small extra for the 50–100 µm basal layer (up to ~1.2× "
+                     "behind Al walls of 5 g/cm² or more, more behind thin walls) "
+                     "has not been measured for a full sky")
         return r
 
     @property
@@ -2590,6 +2680,7 @@ class SPEAssessment:
             "material_indicative": self.material_indicative,
             "sky_fraction": self.sky_fraction,
             "horizon_deg": self.horizon_deg,
+            "orbit": self.orbit,
             "horizon_factor": round(self.horizon_factor, 4),
             "validity_note": self.validity_note,
             "event_mGy": round(self.event_mgy, 2),
@@ -2651,6 +2742,14 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
     rel_err = (hd_sem / hd) if hd else None
     smx = skin_max_factor(fold["depth_gcm2"], getattr(scenario, "event", "") or "",
                           fold["kernel_material"], fold["spectrum"])
+    if smx and fold.get("orbit", False):
+        # SKIN_MAX_FACTOR = (0-30 deg zenith-cap basal layer) / (body average) under
+        # the surface's upper-hemisphere sky: mostly an ANGULAR ratio, plus a small
+        # basal-vs-averaged DEPTH ratio (~1.0-1.2 for Al >= 5 g/cm2). An isotropic
+        # 4pi sky on the spherically symmetric kernel removes the angular part, so
+        # the surface factor would over-read ~1.5-2.6x. The depth-only ratio is not
+        # measured for a full sky: show the body average as a lower bound (x1, "orbit").
+        smx = {"factor": 1.0, "rel_err": 0.0, "held": "orbit", "node_fold": False}
 
     return SPEAssessment(
         event_dose_gy=hd,
@@ -2677,6 +2776,7 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         kernel_material=fold["kernel_material"],
         sky_fraction=fold["sky_fraction"],
         horizon_deg=fold["horizon_deg"],
+        orbit=fold.get("orbit", False),
         horizon_factor=fold["horizon_factor"],
         horizon_mode=fold["horizon_mode"],
         material_indicative=_spe_material_indicative(spec),

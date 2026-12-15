@@ -107,6 +107,13 @@ class RunTier:
     # Carried on the tier so the source (make_source --horizon) and the flood
     # normalisation (dosimetry.sky_open_fraction) can never disagree.
     horizon_deg: float = 0.0
+    # Orbit scenario (2026-12-15, opt-in; False = lunar surface, the validated
+    # default and byte-identical run). True = free-flying closed spherical module:
+    # 4 pi GCR sky (make_source --sky full) minus a Moon cone of `moon_block` x 4 pi
+    # about nadir, no regolith in the world, dome shape only. The flood
+    # normalisation multiplies by 2(1 - moon_block) (dosimetry.sky_open_fraction).
+    orbit: bool = False
+    moon_block: float = 0.0
 
     @property
     def total_primaries(self) -> int:
@@ -157,6 +164,10 @@ class SPEScenario:
     # dosimetry.spe_horizon_factor, not in the MC source (the SPE cone never
     # reaches below the Sun's 45 deg elevation).
     horizon_deg: float = 0.0
+    # Free-flying orbit (CANDIDATE): no Moon below, so an isotropic event reaches
+    # the module from 4pi(1 - f); set via dosimetry.spe_orbit_scenario, which puts
+    # sky_fraction = 1 - moon_block and clears the horizon.
+    orbit: bool = False
 
 
 # The physically-worst SPE differs by shielding regime (a genuine physics fork).
@@ -365,6 +376,24 @@ def build_parameter_file(spec: HabitatSpec, tier: RunTier,
     use_qt = "true" if viewer == "qt" else "false"
     vis_block = _viewer_block(viewer)
     reg1, reg2, reg3 = regolith_layer_materials(spec.regolith_site)
+    orbit = bool(getattr(tier, "orbit", False))
+    if orbit:
+        if getattr(tier, "horizon_deg", 0.0):
+            raise ValueError("a horizon mask is a surface option; not in orbit")
+        regolith_block = (f"# ORBIT: free-flying closed module, no lunar ground. The Moon "
+                          f"blocks {tier.moon_block:.6g} of 4pi\n# (a nadir cone removed "
+                          f"from the 4pi source); its albedo is not modelled.")
+        env_comment = "# Materials only (regolith layers stripped for the orbit run)"
+    else:
+        regolith_block = f"""# Regolith site ({spec.regolith_site}): assign the three surface-layer Materials
+# directly here. TOPAS 3.9 does NOT resolve string-to-string parameter links, so
+# the environment include leaves RegolithL*/Material unset and we set it per-run.
+# Must precede the include so these are the sole definition (any buried
+# berm/overburden Material is set the same way inside build_geometry).
+s:Ge/RegolithL1/Material = "{reg1}"
+s:Ge/RegolithL2/Material = "{reg2}"
+s:Ge/RegolithL3/Material = "{reg3}\""""
+        env_comment = "# Lunar surface: regolith stack + realistic materials"
     return f"""# ============================================================
 # Auto-generated lunar habitat run  --  design: {spec.safe_name}
 #   shape={spec.shape}  inner_r={spec.inner_radius_cm:.1f} cm
@@ -390,25 +419,43 @@ d:Ge/World/HLY       = {half:.1f} cm
 d:Ge/World/HLZ       = {half:.1f} cm
 b:Ge/World/Invisible = "true"
 
-# Regolith site ({spec.regolith_site}): assign the three surface-layer Materials
-# directly here. TOPAS 3.9 does NOT resolve string-to-string parameter links, so
-# the environment include leaves RegolithL*/Material unset and we set it per-run.
-# Must precede the include so these are the sole definition (any buried
-# berm/overburden Material is set the same way inside build_geometry).
-s:Ge/RegolithL1/Material = "{reg1}"
-s:Ge/RegolithL2/Material = "{reg2}"
-s:Ge/RegolithL3/Material = "{reg3}"
+{regolith_block}
 
-{build_geometry(spec)}
+{build_geometry(spec, orbit=orbit)}
 
 {build_scorers(spec, ion_z, ion_a)}
 
-# Lunar surface: regolith stack + realistic materials
+{env_comment}
 includeFile = {env_include}
 
 # GCR primary source ({tier.total_primaries} primaries, phi={tier.phi_mv:.0f} MV)
 includeFile = {source_include}
 {vis_block}"""
+
+
+def orbit_environment_text(text: str) -> str:
+    """The environment include with the RegolithL1-3 ground blocks removed and
+    every material definition kept (orbit runs have no lunar ground)."""
+    import re
+    pat = re.compile(r"^\s*\w+:Ge/RegolithL[123]/")
+    kept = [ln for ln in text.splitlines(keepends=True) if not pat.match(ln)]
+    left = [ln.strip() for ln in kept
+            if re.match(r"^\s*\w+:Ge/", ln)]
+    if left:  # a new ground/floor component would otherwise ride into orbit runs
+        raise ValueError("orbit environment still has geometry lines after the "
+                         f"RegolithL1-3 strip: {left[:3]}")
+    return "# [orbit] RegolithL1-3 geometry stripped by lunarsim.bridge\n" + "".join(kept)
+
+
+def write_environment(run_dir: Path, tier: RunTier) -> Path:
+    """Place the environment include beside the run file (includeFile is
+    CWD-relative): a verbatim copy on the surface, the regolith-free text in orbit."""
+    dest = run_dir / "lunar_environment.txt"
+    if getattr(tier, "orbit", False):
+        dest.write_text(orbit_environment_text(ENV_INCLUDE.read_text()))
+    else:
+        shutil.copy(ENV_INCLUDE, dest)
+    return dest
 
 
 # ----------------------------------------------------------------------
@@ -490,6 +537,8 @@ def generate_source(run_dir: Path, tier: RunTier,
                 "--bias-fraction", repr(float(f))]
     if getattr(tier, "horizon_deg", 0.0):
         cmd += ["--horizon", repr(float(tier.horizon_deg))]
+    if getattr(tier, "orbit", False):
+        cmd += ["--sky", "full", "--moon-block", repr(float(tier.moon_block))]
     subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
     return out
 
@@ -713,7 +762,7 @@ def run_design(spec: HabitatSpec, tier: RunTier = QUICK_LOOK,
     run_dir.mkdir(parents=True, exist_ok=True)
 
     # env include must sit beside the run file (includeFile is CWD-relative)
-    shutil.copy(ENV_INCLUDE, run_dir / "lunar_environment.txt")
+    write_environment(run_dir, tier)
     # size the source dome to this design so the outer gauge never pokes past it
     beam_radius = beam_radius_for(spec)
     generate_source(run_dir, tier, beam_radius_cm=beam_radius, particle=particle,
@@ -815,7 +864,7 @@ def write_vis_run(spec: HabitatSpec, run_dir: Optional[Path] = None,
     run_dir.mkdir(parents=True, exist_ok=True)
 
     # includeFile is CWD-relative, so the includes must sit beside the run file
-    shutil.copy(ENV_INCLUDE, run_dir / "lunar_environment.txt")
+    write_environment(run_dir, tier)
     generate_source(run_dir, tier, beam_radius_cm, beam_spot_cm)
 
     param_file = run_dir / filename

@@ -206,6 +206,43 @@ def open_sky_fraction(horizon_deg=0.0):
     return 1.0 - math.sin(math.radians(a))
 
 
+# Full-sphere sky (2026-12-15, orbit scenario, opt-in; "upper" = the surface
+# hemisphere, the validated default and byte-identical source). In free space /
+# lunar orbit the GCR arrives from 4 pi minus the Moon's disc. The upper rings are
+# unchanged; the lower hemisphere is mirrored as rings in NADIR angle nu, equally
+# spaced in sin^2(nu) over the unblocked part [beta, 90 deg], beta = the Moon
+# cone half-angle about nadir (Omega_moon = 4 pi f = 2 pi (1 - cos beta)). The
+# SAME total histories are split by solid angle over the 4 pi - Omega_moon sky.
+# A uniform parallel beam's chord set is inversion-symmetric, so a full-sphere
+# outer gauge reads the same fluence per primary as the hemisphere gauge did
+# with 2 pi primaries: the flood normalisation keeps CAL and the gauge term and
+# multiplies the sky flux by full_sky_factor(f) = 2 (1 - f) (dosimetry). The
+# Moon's own albedo is NOT modelled (negligible in NRHO, f ~ 0.0015).
+SKY_MODES = ("upper", "full")
+
+
+def moon_block_halfangle_deg(moon_block=0.0):
+    """Half-angle (deg, about nadir) of the cone holding a fraction f of 4 pi."""
+    f = float(moon_block)
+    if not 0.0 <= f < 0.5:
+        raise ValueError(f"moon_block (fraction of 4pi) must be in [0, 0.5), got {f!r}")
+    return math.degrees(math.acos(1.0 - 2.0 * f))
+
+
+def full_sky_factor(moon_block=0.0):
+    """Open sky in units of the 2 pi hemisphere: 2 (1 - f)."""
+    moon_block_halfangle_deg(moon_block)                 # validates the range
+    return 2.0 * (1.0 - float(moon_block))
+
+
+def moon_block_fraction(altitude_km, moon_radius_km=1737.4):
+    """Fraction of 4 pi subtended by the Moon from a given altitude (point orbit)."""
+    r = moon_radius_km + float(altitude_km)
+    if r <= moon_radius_km:
+        raise ValueError("altitude must be > 0 km")
+    return 0.5 * (1.0 - math.sqrt(1.0 - (moon_radius_km / r) ** 2))
+
+
 # --------------------------------------------------------------------------
 # Matthiae et al. 2013 (DLR modified-ISO) per-element GCR LIS
 # --------------------------------------------------------------------------
@@ -876,17 +913,43 @@ def ring_zenith_deg(r, rings, horizon_deg=0.0):
     return math.degrees(math.asin(math.sqrt((r + 0.5) / rings * _open_sin2(horizon_deg))))
 
 
-def ring_histories(rings, azimuth, histories, scheme="solidangle", horizon_deg=0.0):
+def lower_band_raw(rings, moon_block=0.0):
+    """Raw solid angle / 2 pi of the lower (below-horizon) bands, equally spaced
+    in sin^2(nadir) over [sin^2 beta, 1]; they sum to cos(beta) = 1 - 2 f."""
+    s0 = math.sin(math.radians(moon_block_halfangle_deg(moon_block))) ** 2
+    edges = [s0 + r * (1.0 - s0) / rings for r in range(rings + 1)]
+    return [math.sqrt(1.0 - a) - math.sqrt(1.0 - b) for a, b in zip(edges, edges[1:])]
+
+
+def lower_ring_zenith_deg(r, rings, moon_block=0.0):
+    """Representative zenith (> 90 deg) of lower band r (sin^2 area midpoint)."""
+    s0 = math.sin(math.radians(moon_block_halfangle_deg(moon_block))) ** 2
+    return 180.0 - math.degrees(math.asin(math.sqrt(s0 + (r + 0.5) * (1.0 - s0) / rings)))
+
+
+def full_sky_band_shares(rings, moon_block=0.0):
+    """Shares of the 2*rings bands (upper, then lower) of the open 4 pi sky."""
+    raw = ring_band_shares(rings, 0.0) + lower_band_raw(rings, moon_block)
+    tot = sum(raw)
+    return [w / tot for w in raw]
+
+
+def ring_histories(rings, azimuth, histories, scheme="solidangle", horizon_deg=0.0,
+                   sky="upper", moon_block=0.0):
     """Histories per source, as [ring][azimuth]. "equal" (legacy) = `histories`
     each. "solidangle" (default) = ring r gets share_r of the SAME total
     rings*azimuth*histories, split exactly by largest remainder (first over
     rings, then over that ring's azimuth sources), so the total is preserved."""
     if scheme not in RING_WEIGHT_SCHEMES:
         raise ValueError(f"ring weighting must be one of {RING_WEIGHT_SCHEMES}, got {scheme!r}")
+    if moon_block and sky != "full":
+        raise ValueError("moon_block needs sky='full'")
     if scheme == "equal":
         if horizon_deg:
             raise ValueError("a horizon mask needs ring_weights='solidangle' "
                              "(the legacy 'equal' scheme is not an isotropic sky)")
+        if sky != "upper":
+            raise ValueError("a full-sphere sky needs ring_weights='solidangle'")
         return [[histories] * azimuth for _ in range(rings)]
 
     def split(total, shares):
@@ -897,13 +960,24 @@ def ring_histories(rings, azimuth, histories, scheme="solidangle", horizon_deg=0
             out[i] += 1
         return out
 
-    per_ring = split(rings * azimuth * histories, ring_band_shares(rings, horizon_deg))
+    if sky not in SKY_MODES:
+        raise ValueError(f"sky must be one of {SKY_MODES}, got {sky!r}")
+    if sky == "full":
+        if horizon_deg:
+            raise ValueError("a horizon mask is a surface option; not with sky='full'")
+        shares = full_sky_band_shares(rings, moon_block)     # 2*rings bands
+    else:
+        if moon_block:
+            raise ValueError("moon_block needs sky='full'")
+        shares = ring_band_shares(rings, horizon_deg)
+    per_ring = split(rings * azimuth * histories, shares)
     return [split(n, [1.0 / azimuth] * azimuth) for n in per_ring]
 
 
 def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
               beam_radius=1400.0, beam_spot=900.0, ion_z=1, ion_a=1,
-              strata=1, stratum=0, bias=None, ring_weights=None, horizon_deg=0.0):
+              strata=1, stratum=0, bias=None, ring_weights=None, horizon_deg=0.0,
+              sky="upper", moon_block=0.0):
     """GCR hemisphere of parallel-ray discs.
 
     bias=None emits TOPAS "Beam" discs (the validated default, unchanged).
@@ -915,11 +989,17 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
     z axis (the crew phantom centre). Position/size only -- target-blind.
 
     horizon_deg > 0 masks the sky below that elevation (see open_sky_fraction);
-    0 (default) emits the unchanged full-hemisphere source."""
+    0 (default) emits the unchanged full-hemisphere source.
+
+    sky="full" (orbit) adds `rings` mirrored lower bands (zenith > 90 deg) with a
+    Moon cone of fraction `moon_block` of 4 pi removed about nadir; same total
+    histories, 2*rings*azimuth sources. sky="upper" (default) is byte-identical."""
     if bias is not None:
         bias = validate_bias(bias, beam_spot)
     ring_weights = GCR_RING_WEIGHTS if ring_weights is None else ring_weights
-    hist = ring_histories(rings, azimuth, histories, ring_weights, horizon_deg)
+    hist = ring_histories(rings, azimuth, histories, ring_weights, horizon_deg,
+                          sky, moon_block)
+    full = sky == "full"
     energies, weights = gcr_spectrum(phi_MV, z=ion_z, a=ion_a)
     fmt = "{:.6g}"
     strat_note = []
@@ -932,7 +1012,8 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
                       f"p_k={p_k:.6g} (recombined in lunarsim.jobs)"]
     lines = [
         "# ==========================================================",
-        "# GCR primary source -- isotropic upper hemisphere",
+        ("# GCR primary source -- isotropic FULL SPHERE (orbit)" if full else
+         "# GCR primary source -- isotropic upper hemisphere"),
         f"#   mode=GCR  rings={rings}  azimuth={azimuth}  phi={phi_MV} MV",
         f"#   particle={particle} (Z={ion_z} A={ion_a})  histories/source={histories} (mean)",
         *strat_note,
@@ -950,6 +1031,10 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
            f"{open_sky_fraction(horizon_deg):.6g} of 2pi (rings span zenith 0-"
            f"{90.0 - horizon_deg:g} deg; dosimetry multiplies by f_open)"]
           if horizon_deg else []),
+        *([f"#   FULL SKY: {rings} upper + {rings} lower rings; Moon cone f={moon_block:.6g} "
+           f"of 4pi (half-angle {moon_block_halfangle_deg(moon_block):.4g} deg about nadir); "
+           f"dosimetry multiplies by 2(1-f)={full_sky_factor(moon_block):.6g}"]
+          if full else []),
         "# ==========================================================",
         "",
         "# Beam geometry (self-contained so this file is includeable as-is).",
@@ -960,9 +1045,10 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
         "",
     ]
     idx = 0
-    for r in range(rings):
+    for r in range(2 * rings if full else rings):
         # representative zenith of band [sqrt(r/R), sqrt((r+1)/R)] in sin^2
-        theta = ring_zenith_deg(r, rings, horizon_deg)
+        theta = (ring_zenith_deg(r, rings, horizon_deg) if r < rings else
+                 lower_ring_zenith_deg(r - rings, rings, moon_block))
         for a in range(azimuth):
             phi = a * 360.0 / azimuth
             tag = f"GCR{idx}"
@@ -995,7 +1081,7 @@ def gcr_block(rings, azimuth, phi_MV, histories, particle="proton",
                 "",
             ]
             idx += 1
-    lines.insert(0, f"# total sources: {rings * azimuth}")
+    lines.insert(0, f"# total sources: {(2 if full else 1) * rings * azimuth}")
     return "\n".join(lines)
 
 
@@ -1134,9 +1220,17 @@ def main():
     p.add_argument("--horizon", type=float, default=0.0,
                    help="horizon-mask elevation (deg): terrain blocks the sky below it "
                         "(GCR only; 0 = open flat plain, default)")
+    p.add_argument("--sky", choices=SKY_MODES, default="upper",
+                   help="GCR sky: 'upper' = surface hemisphere (default); 'full' = 4pi orbit sky")
+    p.add_argument("--moon-block", type=float, default=0.0,
+                   help="with --sky full: fraction of 4pi blocked by the Moon about nadir "
+                        "(NRHO orbit-average ~0.0015; 100 km LLO ~0.337)")
     p.add_argument("--standalone", action="store_true", help="emit a full runnable test file")
     p.add_argument("--out", default=None)
     args = p.parse_args()
+    if args.mode != "gcr" and (args.sky != "upper" or args.moon_block):
+        p.error("--sky/--moon-block apply to --mode gcr only (the SPE beam has its own "
+                "sky fraction in dosimetry)")
 
     if args.mode == "gcr":
         body = gcr_block(args.rings, args.azimuth, args.phi, args.histories,
@@ -1145,7 +1239,8 @@ def main():
                          strata=args.strata, stratum=args.stratum,
                          bias=(None if args.bias_fraction is None else
                                (args.bias_target_z, args.bias_radius, args.bias_fraction)),
-                         ring_weights=args.ring_weights, horizon_deg=args.horizon)
+                         ring_weights=args.ring_weights, horizon_deg=args.horizon,
+                         sky=args.sky, moon_block=args.moon_block)
         default_out = "gcr_source.txt"
     else:
         body = spe_block(args.spe_zenith, args.spe_azimuth, args.spe_cone,
@@ -1159,7 +1254,8 @@ def main():
     out = args.out or default_out
     with open(out, "w") as f:
         f.write(text)
-    nsrc = args.rings * args.azimuth if args.mode == "gcr" else 1
+    nsrc = ((2 if args.sky == "full" else 1) * args.rings * args.azimuth
+            if args.mode == "gcr" else 1)
     print(f"wrote {out}  (mode={args.mode}, sources={nsrc})")
 
 

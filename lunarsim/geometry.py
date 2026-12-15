@@ -138,7 +138,9 @@ def _enclosing_radius_cm(spec: HabitatSpec) -> float:
 
 def _sphere_shell(name: str, parent: str, material: str,
                   rmin: float, rmax: float, colour: str,
-                  style: str = "Solid") -> str:
+                  style: str = "Solid", dtheta: float = 90.0) -> str:
+    """Upper hemispherical shell (dtheta=90, the surface default) or a closed
+    sphere (dtheta=180, orbit)."""
     return f"""s:Ge/{name}/Type         = "TsSphere"
 s:Ge/{name}/Parent       = "{parent}"
 s:Ge/{name}/Material     = "{material}"
@@ -147,7 +149,7 @@ d:Ge/{name}/RMax         = {rmax:.3f} cm
 d:Ge/{name}/SPhi         = 0.0 deg
 d:Ge/{name}/DPhi         = 360.0 deg
 d:Ge/{name}/STheta       = 0.0 deg
-d:Ge/{name}/DTheta       = 90.0 deg
+d:Ge/{name}/DTheta       = {dtheta:.1f} deg
 s:Ge/{name}/DrawingStyle = "{style}"
 """
 
@@ -195,9 +197,15 @@ def _phantom(spec: HabitatSpec, centre_z: float) -> str:
             f's:Ge/Phantom/DrawingStyle = "Solid"\n')
 
 
-def _dome(spec: HabitatSpec) -> tuple[str, list[str]]:
-    """Return (geometry_text, wall_component_names) for a hemispherical dome."""
-    lines: list[str] = ["# --- Habitat: hemispherical dome (parametric) ---"]
+def _dome(spec: HabitatSpec, orbit: bool = False) -> tuple[str, list[str]]:
+    """Return (geometry_text, wall_component_names) for a hemispherical dome.
+
+    orbit=True closes every shell into a full sphere (no ground to sit on): the
+    same wall stack, gauges, lining and phantom, a free-flying spherical module."""
+    dt = 180.0 if orbit else 90.0
+    lines: list[str] = ["# --- Habitat: closed spherical module, orbit (parametric) ---"
+                        if orbit else
+                        "# --- Habitat: hemispherical dome (parametric) ---"]
     wall_names: list[str] = []
 
     # one nested shell per wall layer, innermost first
@@ -208,7 +216,7 @@ def _dome(spec: HabitatSpec) -> tuple[str, list[str]]:
         lines.append(f"# layer {i}: {layer.material} {layer.thickness_cm:.1f} cm "
                      f"({ri:.1f}->{ro:.1f} cm)")
         lines.append(_sphere_shell(name, "World", topas_mat, ri, ro,
-                                   MATERIALS[layer.material]["colour"]))
+                                   MATERIALS[layer.material]["colour"], dtheta=dt))
 
     inner = spec.inner_radius_cm
     outer = spec.outer_radius_cm
@@ -218,13 +226,14 @@ def _dome(spec: HabitatSpec) -> tuple[str, list[str]]:
     # don't overlap radially (both are children of the vacuum World).
     lines.append("# fluence scorer shells (air)")
     lines.append(_sphere_shell("InnerShell", "World", "G4_AIR",
-                               inner - 5.0, inner - 3.0, "grey", style="Wireframe"))
+                               inner - 5.0, inner - 3.0, "grey", style="Wireframe",
+                               dtheta=dt))
     # standardised outer fluence gauge: hemispherical shell enclosing the habitat,
     # identical in shape across all designs so fluence_outside is shape-invariant
     # (see _outer_gauge_radius). For a dome the enclosing radius is just the wall.
     _rg = _outer_gauge_radius(spec)
     lines.append(_sphere_shell("OuterShell", "World", "G4_AIR",
-                               _rg, _rg + 2.0, "grey", style="Wireframe"))
+                               _rg, _rg + 2.0, "grey", style="Wireframe", dtheta=dt))
 
     # holistic crew-dose shell: a thin tissue-equivalent skin lining the whole
     # inner wall surface. Unlike the single central phantom it catches *every*
@@ -238,11 +247,12 @@ def _dome(spec: HabitatSpec) -> tuple[str, list[str]]:
     if t_si:
         lines.append(f"# harness-only thin silicon detector ({t_si * 1e4:g} um)")
         lines.append(_sphere_shell("SiDetector", "World", "G4_Si",
-                                   inner - t_si, inner, "yellow", style="Wireframe"))
+                                   inner - t_si, inner, "yellow", style="Wireframe",
+                                   dtheta=dt))
     lines.append("# holistic crew-dose shell (tissue-equivalent inner-wall lining)")
     lines.append(_sphere_shell("CrewSkin", "World", "G4_WATER",
                                inner - 2.0 - t_si, inner - t_si, "blue",
-                               style="Wireframe"))
+                               style="Wireframe", dtheta=dt))
 
     # crew phantom at standing trunk height (fixed, not scaled with the dome)
     lines.append("# tissue-equivalent crew phantom")
@@ -484,9 +494,25 @@ _BUILDERS = {
 }
 
 
-def build_geometry(spec: HabitatSpec) -> str:
-    """Geometry + phantom parameter block for the given spec."""
+ORBIT_SHAPES = ("dome",)
+
+
+def check_orbit_shape(spec: HabitatSpec) -> None:
+    """Orbit mode closes the dome into a sphere; the other shapes are open-bottomed
+    (they sit on the regolith) and have no floor to close them yet."""
+    if spec.shape not in ORBIT_SHAPES:
+        raise ValueError(f"orbit mode supports shapes {ORBIT_SHAPES} only (a closed "
+                         f"spherical module); {spec.shape!r} has no floor yet")
+
+
+def build_geometry(spec: HabitatSpec, orbit: bool = False) -> str:
+    """Geometry + phantom parameter block for the given spec (orbit=True: the
+    closed free-flying module, dome only)."""
     spec.validate()
+    if orbit:
+        check_orbit_shape(spec)
+        geom, _wall_names = _dome(spec, orbit=True)
+        return geom
     builder = _BUILDERS.get(spec.shape)
     if builder is None:
         raise NotImplementedError(

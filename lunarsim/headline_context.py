@@ -201,10 +201,14 @@ def spe_skin_note(a):
     is known, quotes the aluminium factor at this depth for scale (loud)."""
     from .dosimetry import skin_max_factor
     f = getattr(a, "skin_max_factor", None)
+    held = getattr(a, "skin_max_held", None)
+    if f is not None and held == "orbit":
+        reasons = list(getattr(a, "skin_max_lower_bound_reasons", []) or [])
+        return ("most-exposed = body-averaged skin (orbit, isotropic sky); lower bound: "
+                + "; ".join(reasons)), True
     if f is not None:
         t = (f"most-exposed = body-averaged skin × {f:.2f} (upward-facing basal layer, "
              "measured by transport)")
-        held = getattr(a, "skin_max_held", None)
         if held == "above":
             t += "; factor held at its 20 g/cm² value (still falling with depth, reads high)"
         elif held == "single":

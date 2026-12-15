@@ -1,0 +1,242 @@
+"""Free-flying orbit mode (CANDIDATE): full-sphere GCR sky with a Moon cone,
+closed dome module with no regolith, vacuum thin-wall kernel x 2(1 - f), SPE from
+the open 4 pi. Pure geometry and bookkeeping, target-blind; the surface defaults
+must stay unchanged."""
+import math
+import re
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from lunarsim import bridge, dosimetry, geometry
+from lunarsim.bridge import FULL_RUN, SPEScenario
+from lunarsim.spec import HabitatSpec, WallLayer
+
+NRHO_F = 0.0015
+
+
+def _ms():
+    return dosimetry._load_make_source()
+
+
+def _al(shape="dome", t_cm=0.75):
+    kw = {"burial_depth_cm": 100.0} if shape == "buried" else {}
+    return HabitatSpec(name="o", shape=shape, inner_radius_cm=250.0,
+                       walls=[WallLayer("aluminium", t_cm)], **kw)
+
+
+def _scn(sky=0.5):
+    return SPEScenario(name="t", event="feb1956", fluence_cm2=1.0, sky_fraction=sky)
+
+
+class MoonCone(unittest.TestCase):
+    def test_fraction_and_factor(self):
+        ms = _ms()
+        self.assertAlmostEqual(ms.moon_block_fraction(100.0), 0.3373, places=4)
+        self.assertEqual(ms.moon_block_halfangle_deg(0.0), 0.0)
+        self.assertAlmostEqual(ms.moon_block_halfangle_deg(NRHO_F), 4.439, places=3)
+        for f in (0.0, NRHO_F, 0.3373):
+            self.assertAlmostEqual(ms.full_sky_factor(f), dosimetry.orbit_sky_factor(f),
+                                   places=14)
+        self.assertEqual(dosimetry.orbit_sky_factor(0.0), 2.0)
+        for bad in (-0.01, 0.5, 0.7):
+            with self.assertRaises(ValueError):
+                ms.full_sky_factor(bad)
+            with self.assertRaises(ValueError):
+                dosimetry.orbit_sky_factor(bad)
+
+
+class FullSkySource(unittest.TestCase):
+    def test_band_shares(self):
+        ms = _ms()
+        for f in (0.0, NRHO_F, 0.3):
+            s = ms.full_sky_band_shares(6, f)
+            self.assertEqual(len(s), 12)
+            self.assertAlmostEqual(sum(s), 1.0, places=12)
+        s0 = ms.full_sky_band_shares(6, 0.0)
+        for up, lo in zip(s0[:6], s0[6:]):          # f = 0 mirrors the upper sky
+            self.assertAlmostEqual(up, lo, places=12)
+        # lower bands sum to cos(beta) = 1 - 2f of a hemisphere
+        self.assertAlmostEqual(sum(ms.lower_band_raw(6, 0.3)), 1.0 - 0.6, places=12)
+
+    def test_lower_rings_clear_the_moon(self):
+        ms = _ms()
+        for f in (0.0, NRHO_F, 0.3373):
+            beta = ms.moon_block_halfangle_deg(f)
+            for r in range(6):
+                z = ms.lower_ring_zenith_deg(r, 6, f)
+                self.assertGreater(z, 90.0)
+                self.assertLess(z, 180.0 - beta)
+
+    def test_histories_preserved(self):
+        ms = _ms()
+        up = ms.ring_histories(6, 12, 140)
+        full = ms.ring_histories(6, 12, 140, sky="full", moon_block=NRHO_F)
+        self.assertEqual(len(full), 12)
+        self.assertEqual(sum(map(sum, full)), sum(map(sum, up)))
+
+    def test_moon_block_needs_full_sky_any_scheme(self):
+        ms = _ms()
+        for scheme in ("equal", "solidangle"):
+            with self.assertRaises(ValueError):
+                ms.ring_histories(6, 12, 140, scheme, moon_block=NRHO_F)
+
+    def test_default_block_unchanged(self):
+        ms = _ms()
+        a = ms.gcr_block(6, 12, 400.0, 140, ring_weights="solidangle")
+        b = ms.gcr_block(6, 12, 400.0, 140, ring_weights="solidangle",
+                         sky="upper", moon_block=0.0)
+        self.assertEqual(a, b)
+        full = ms.gcr_block(6, 12, 400.0, 140, ring_weights="solidangle",
+                            sky="full", moon_block=NRHO_F)
+        n = lambda t: len(set(re.findall(r"So/(\w+)/Type", t)))
+        self.assertEqual(n(full), 2 * n(a))
+
+    def test_bridge_cmd(self):
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(bridge.subprocess, "run", fake_run):
+            bridge.generate_source(Path(d), FULL_RUN)
+            self.assertNotIn("--sky", seen["cmd"])
+            bridge.generate_source(Path(d), replace(FULL_RUN, orbit=True,
+                                                    moon_block=NRHO_F))
+            c = seen["cmd"]
+            self.assertEqual(c[c.index("--sky") + 1], "full")
+            self.assertEqual(float(c[c.index("--moon-block") + 1]), NRHO_F)
+
+
+class OrbitWorld(unittest.TestCase):
+    def test_closed_dome(self):
+        surf = geometry.build_geometry(_al())
+        orb = geometry.build_geometry(_al(), orbit=True)
+        self.assertNotIn("DTheta = 180", surf.replace("  ", " "))
+        self.assertRegex(orb, r"DTheta\s*=\s*180")
+        self.assertEqual(surf, geometry.build_geometry(_al(), orbit=False))
+
+    def test_non_dome_refused(self):
+        for shape in ("cylinder", "buried"):
+            with self.assertRaises(ValueError):
+                geometry.build_geometry(_al(shape), orbit=True)
+
+    def test_environment_drops_regolith(self):
+        src = bridge.ENV_INCLUDE.read_text()
+        txt = bridge.orbit_environment_text(src)
+        self.assertIsNone(re.search(r"(?m)^\s*\w+:Ge/RegolithL[123]/", txt))
+        self.assertIn("Ge/RegolithL1", src)
+        for mat in re.findall(r"(?m)^\s*\w+:Ma/(\w+)/", src):
+            self.assertIn(f"Ma/{mat}/", txt)
+
+    def test_environment_refuses_leftover_ground(self):
+        src = bridge.ENV_INCLUDE.read_text() + "\nd:Ge/Floor/HLZ = 1 m\n"
+        with self.assertRaises(ValueError):
+            bridge.orbit_environment_text(src)
+
+    def test_write_environment(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = bridge.write_environment(Path(d), FULL_RUN)
+            self.assertEqual(p.read_text(), bridge.ENV_INCLUDE.read_text())
+            p = bridge.write_environment(Path(d), replace(FULL_RUN, orbit=True))
+            self.assertNotIn("Ge/RegolithL1/Type", p.read_text())
+
+    def test_orbit_with_horizon_refused(self):
+        t = replace(FULL_RUN, orbit=True, horizon_deg=10.0)
+        with self.assertRaises(ValueError):
+            bridge.build_parameter_file(_al(), t, "gcr_source.txt",
+                                        "lunar_environment.txt")
+
+
+class FloodNormalisation(unittest.TestCase):
+    def test_sky_open(self):
+        t = replace(FULL_RUN, orbit=True, moon_block=NRHO_F)
+        self.assertAlmostEqual(dosimetry._sky_open(SimpleNamespace(tier=t)),
+                               2.0 * (1.0 - NRHO_F), places=14)
+        self.assertEqual(dosimetry._sky_open(SimpleNamespace(tier=FULL_RUN)), 1.0)
+
+    def test_stamp(self):
+        t = replace(FULL_RUN, orbit=True, moon_block=NRHO_F)
+        self.assertEqual(dosimetry.horizon_stamp(t), {"orbit": True, "moon_block": NRHO_F})
+        self.assertEqual(dosimetry.horizon_stamp(FULL_RUN), {})
+
+
+class ThinWallOrbit(unittest.TestCase):
+    def test_twice_the_vacuum_kernel(self):
+        spec = _al(t_cm=0.75)
+        vac = dosimetry.fold_gcr_thinwall(spec, 400.0, vacuum=True)
+        surf = dosimetry.assess_gcr_thinwall(spec, 365.25, 400.0)
+        orb = dosimetry.assess_gcr_thinwall(spec, 365.25, 400.0, orbit=True,
+                                            moon_block=0.0)
+        self.assertAlmostEqual(orb.dose_rate_gy_s, 2.0 * vac["D_eff_gy_s"], places=20)
+        self.assertAlmostEqual(orb.annual_msv / surf.annual_msv,
+                               2.0 * vac["E_sv_s"] /
+                               dosimetry.fold_gcr_thinwall(spec, 400.0)["E_sv_s"],
+                               places=10)
+        self.assertTrue(orb.provenance["kernel"].endswith("_prefloor.json"))
+        self.assertTrue(orb.provenance["orbit"])
+        self.assertFalse(surf.provenance["kernel"].endswith("_prefloor.json"))
+        # the surface number carries the albedo lift, the orbit/2 does not
+        self.assertLess(orb.annual_msv / 2.0, surf.annual_msv)
+        nrho = dosimetry.assess_gcr_thinwall(spec, 365.25, 400.0, orbit=True,
+                                             moon_block=NRHO_F)
+        self.assertAlmostEqual(nrho.annual_msv / orb.annual_msv, 1.0 - NRHO_F,
+                               places=10)
+
+    def test_orbit_with_horizon_refused(self):
+        with self.assertRaises(ValueError):
+            dosimetry.assess_gcr_thinwall(_al(), 365.25, 400.0, horizon_deg=10.0,
+                                          orbit=True)
+
+    def test_vacuum_kernel_guards(self):
+        K = {"meta": {"floor_lift": True}}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "k.json"
+            with self.assertRaises(FileNotFoundError):
+                dosimetry._vacuum_kernel(p, K)
+        same = {"meta": {}}
+        self.assertIs(dosimetry._vacuum_kernel(Path("x.json"), same)[1], same)
+
+
+class SpeOrbit(unittest.TestCase):
+    def test_scenario(self):
+        o = dosimetry.spe_orbit_scenario(replace(_scn(), horizon_deg=20.0), NRHO_F)
+        self.assertTrue(o.orbit)
+        self.assertEqual(o.horizon_deg, 0.0)
+        self.assertAlmostEqual(o.sky_fraction, 1.0 - NRHO_F, places=14)
+
+    def test_fold_about_twice_surface(self):
+        spec = _al(t_cm=2.0)
+        s = dosimetry.fold_spe(_scn(), spec)
+        o = dosimetry.fold_spe(dosimetry.spe_orbit_scenario(_scn(), 0.0), spec)
+        self.assertTrue(o["orbit"])
+        self.assertFalse(s["orbit"])
+        for shell in s["shells"]:
+            self.assertAlmostEqual(o["shells"][shell]["D"][0] / s["shells"][shell]["D"][0],
+                                   2.0, places=9)
+
+    def test_skin_most_exposed_is_body_average_lower_bound(self):
+        # the surface factor is mostly the up-vs-down angular ratio, which an
+        # isotropic full sky removes: orbit shows x1 as a lower bound, not x~2
+        from lunarsim import headline_context
+        res = SimpleNamespace(spec=_al(t_cm=2.0))
+        s = dosimetry.assess_spe(res, _scn())
+        o = dosimetry.assess_spe(res, dosimetry.spe_orbit_scenario(_scn(), 0.0))
+        self.assertGreater(s.skin_max_factor, 1.5)
+        self.assertEqual(o.skin_max_factor, 1.0)
+        self.assertEqual(o.skin_max_held, "orbit")
+        self.assertAlmostEqual(o.skin_max_mgy_eq, o.skin_mgy_eq, places=12)
+        self.assertTrue(o.skin_max_lower_bound)
+        self.assertFalse(s.skin_max_lower_bound and not s.horizon_deg
+                         and s.skin_max_held == "orbit")
+        text, loud = headline_context.spe_skin_note(o)
+        self.assertTrue(loud)
+        self.assertIn("orbit", text)
+        self.assertNotIn("upward-facing", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
