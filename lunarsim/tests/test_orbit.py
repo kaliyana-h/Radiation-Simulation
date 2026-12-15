@@ -392,6 +392,15 @@ class GuiOrbitControls(unittest.TestCase):
         from lunarsim import gui
         cls.g = gui
 
+    def test_orbit_wording(self):
+        g = self.g
+        self.assertEqual(g._orbit_short("nrho"), "NRHO orbit")
+        self.assertEqual(g._orbit_short("llo"), "low lunar orbit")
+        self.assertEqual(g._orbit_short("surface"), "lunar mission")
+        self.assertIn("ground", g._cascade_note("surface"))
+        self.assertIn("no ground", g._cascade_note("nrho"))
+        self.assertNotIn("horizon", g._cascade_note("llo"))
+
     def test_shape_options(self):
         g = self.g
         orb = [o["value"] for o in g._shape_options("nrho")]

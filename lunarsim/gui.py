@@ -276,6 +276,31 @@ ORBIT_SHAPE_LABELS = {"cylinder": "Cylinder module (closed)",
 ORBIT_SHAPE_DEFAULT = "cylinder"
 
 
+def _orbit_short(value) -> str:
+    """Short location name for the headline subtitle: 'NRHO orbit',
+    'low lunar orbit', or 'lunar mission' on the surface."""
+    if _orbit_block(value) is None:
+        return "lunar mission"
+    name = next(n for v, n, _, _ in ORBIT_PRESETS if v == str(value))
+    name = name.split(" · ", 1)[-1]
+    return name if name.endswith("orbit") else f"{name} orbit"
+
+
+CASCADE_NOTE_SURFACE = (
+    "Headless Monte-Carlo: ~100 GCR protons from the same inward sky the "
+    "dose runs use (parallel rays from 40 directions over the open sky, "
+    "horizon mask included), traced through the shielding and ground "
+    "with their secondary shower. Illustration only: the disc is sized "
+    "to the habitat and heavy ions are left out. First run takes a few "
+    "seconds.")
+CASCADE_NOTE_ORBIT = (
+    "Headless Monte-Carlo: ~100 GCR protons from the same full-sphere sky the "
+    "orbit dose runs use (parallel rays from every direction except the Moon's "
+    "disc), traced through the closed module with their secondary shower; "
+    "there is no ground. Illustration only: the disc is sized to the module "
+    "and heavy ions are left out. First run takes a few seconds.")
+
+
 def _location_note(value) -> str:
     if _orbit_block(value) is None:
         return "Habitat on the regolith; sky = upper hemisphere."
@@ -1241,12 +1266,7 @@ overview_panel = html.Div(id="panel-overview", children=[
                                    "display": "inline-flex", "alignItems": "center"},
                        inputStyle={"marginRight": "6px", "accentColor": ACCENT}),
     ]),
-    html.Div("Headless Monte-Carlo: ~100 GCR protons from the same inward sky the "
-             "dose runs use (parallel rays from 40 directions over the open sky, "
-             "horizon mask included), traced through the shielding and ground "
-             "with their secondary shower. Illustration only: the disc is sized "
-             "to the habitat and heavy ions are left out. First run takes a few "
-             "seconds.",
+    html.Div(CASCADE_NOTE_SURFACE, id="cascade-note",
              style={"color": MUTED, "fontSize": "11px", "margin": "8px 0 4px"}),
     html.Div(id="cascade-status", style={"color": MUTED, "fontSize": "12px",
                                          # minHeight (not a fixed height): reserve one
@@ -1532,6 +1552,11 @@ def _geo_controls_vis(shape):
     return {"display": "block"}, {"display": "none"}
 
 
+@app.callback(Output("cascade-note", "children"), Input("orbit-select", "value"))
+def _cascade_note(orbit):
+    return CASCADE_NOTE_SURFACE if _orbit_block(orbit) is None else CASCADE_NOTE_ORBIT
+
+
 @app.callback(
     Output("shape", "options"),
     Output("shape", "value", allow_duplicate=True),
@@ -1632,8 +1657,7 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
         subtitle = (f"EVA suit dose rate · {stack} · φ={int(round(float(phi)))} MV "
                     "· scored per hour suited")
     else:
-        where = (_orbit_caption(orbit).split(" · ")[0] if in_orbit
-                 else "lunar mission")
+        where = _orbit_short(orbit) if in_orbit else "lunar mission"
         subtitle = (f"Radiation protection score · {label} "
                     f"| {stack} · φ={int(round(float(phi)))} MV · "
                     f"{SCORING_MISSION_DAYS}-day {where}")
