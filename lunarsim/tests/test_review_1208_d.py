@@ -1,6 +1,6 @@
 """Review 2026-12-08 follow-ups: skin judged in mGy-Eq (RBE 1.5 x D) vs the
 1500 mGy-Eq 30-day limit; #7 NASA career verdict on a NASA-Q basis (scored twin, or
-ICRP x 1.20 organ-level estimate) while ESA/Roscosmos stay on ICRP Q; #3 GATE_STEP
+ICRP x 1.20 organ-level estimate) while ESA stays on ICRP Q; #3 GATE_STEP
 reported as engine x quantity switch with no number moving."""
 import unittest
 

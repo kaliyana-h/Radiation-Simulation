@@ -291,7 +291,7 @@ DOSE_LIMITS_MSV = {
     "nasa_30day_skin": 1500.0,  # NASA-STD-3001 30-day skin limit, mGy-Eq
     "nasa_annual": 500.0,     # legacy NCRP-132 annual BFO limit; not used for verdicts
     "career":      600.0,     # NASA career limit (3% REID, lower bound)
-    "esa_career": 1000.0,     # ESA/Roscosmos career limit
+    "esa_career": 1000.0,     # ESA career limit
 }
 
 
@@ -963,7 +963,7 @@ def career_basis(a_icrp: Optional["DoseAssessment"],
     reads ~15-20% optimistic (review 2026-12-08 #7). The verdict therefore uses:
       * the scored NASA-Q twin (same transport, only Q differs) when present;
       * else the ICRP assessment with Q x NASA_Q_ORGAN_RATIO (organ-level, kernel).
-    The ICRP number stays the displayed headline (and the ESA/Roscosmos basis);
+    The ICRP number stays the displayed headline (and the ESA basis);
     this only changes which number the NASA limit row divides. Post-hoc policy
     comparison -- nothing feeds back into transport or the fold (target-blind)."""
     if a_nasa is not None:

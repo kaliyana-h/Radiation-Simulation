@@ -87,10 +87,10 @@ VERDICT_COLOUR = {"SAFE": "#3fb950", "MARGINAL": "#d29922", "EXCEEDS LIMIT": ACC
 # Monte-Carlo / kernel fold, so the tool stays target-blind.
 # The 4th field is the quality-factor basis the limit is defined on: NASA's career
 # limit is a NASA/Cucinotta-Q effective dose (judged on dosimetry.career_basis);
-# ESA/Roscosmos use ICRP effective dose, i.e. the ICRP-60 headline itself.
+# ESA uses ICRP effective dose, i.e. the ICRP-60 headline itself.
 SCORE_STANDARDS = (
     ("career",     "NASA career",            "flat limit, 2021 · NASA-Q", "nasa"),
-    ("esa_career", "ESA / Roscosmos career", "ICRP Q",                    "icrp"),
+    ("esa_career", "ESA career", "ICRP Q",                    "icrp"),
 )
 _PILL_LABEL = {"SAFE": "SAFE", "MARGINAL": "MARGINAL", "EXCEEDS LIMIT": "EXCEEDS"}
 _PILL_BG = {"SAFE": "rgba(63,185,80,0.14)", "MARGINAL": "rgba(210,153,34,0.16)",
@@ -3264,7 +3264,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"{ca_lbl}: {ca.annual_msv:.1f} mSv/yr "
               f"({ca.fraction_of('career') * 100:.0f}% used)",
               f"- **Verdict (NASA career): {ca.verdict('career')}** · "
-              f"ESA/Roscosmos {DOSE_LIMITS_MSV['esa_career']:.0f} mSv (ICRP Q): "
+              f"ESA {DOSE_LIMITS_MSV['esa_career']:.0f} mSv (ICRP Q): "
               f"{head.fraction_of('esa_career') * 100:.0f}% used, "
               f"{head.verdict('esa_career')}"]
         engine = "kernel" if thinwall is not None else "flood"
