@@ -72,6 +72,25 @@ class KernelOnlyRun(unittest.TestCase):
         self.assertIs(job.result.spec, job.spec)
         self.assertEqual(job.progress, 1.0)
 
+    def test_thin_job_does_not_queue_behind_mc(self):
+        runner = jobs.LocalThreadRunner(max_parallel=1)
+        runner._slots.acquire()                      # a long MC job holds the slot
+        try:
+            with mock.patch.object(jobs, "run_composition", _no_mc):
+                job = _wait(runner, runner.submit(_thin(), composition=True), timeout=5)
+            self.assertEqual(job.status, jobs.JobStatus.DONE)
+        finally:
+            runner._slots.release()
+
+    def test_gui_reports_lost_job(self):
+        try:
+            from lunarsim import gui
+        except ImportError as e:
+            self.skipTest(f"gui import: {e}")
+        out = gui._poll(0, jid="gone1234")
+        self.assertIn("no longer on the server", out[1])
+        self.assertTrue(out[4])
+
     def test_gui_renders_both_gates_and_report(self):
         try:
             from lunarsim import gui

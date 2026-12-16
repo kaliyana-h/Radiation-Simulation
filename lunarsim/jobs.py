@@ -1063,6 +1063,18 @@ class LocalThreadRunner(JobRunner):
 
     # -- worker -------------------------------------------------------
     def _worker(self, job: Job) -> None:
+        # Thin-wall kernel folds need no Monte Carlo, so they do not take a slot:
+        # they finish at once even while a long MC job holds the only slot.
+        if kernel_only_applies(job):
+            with self._lock:
+                job.status = JobStatus.RUNNING
+                job.started_at = time.time()
+                job.phase = "kernel"
+                job.result = KernelOnlyResult(spec=job.spec, tier=job.tier)
+                job.batches_done = job.progress_cap = 0
+                job.rel_err = None
+            self._finish(job, JobStatus.DONE)
+            return
         with self._slots:                       # blocks here while queued
             if job._cancel:
                 self._finish(job, JobStatus.CANCELLED)
@@ -1076,15 +1088,6 @@ class LocalThreadRunner(JobRunner):
                     job.batches_done = done
                     job.progress_cap = cap
                     job.rel_err = rel
-
-            if kernel_only_applies(job):
-                with self._lock:
-                    job.phase = "kernel"
-                    job.result = KernelOnlyResult(spec=job.spec, tier=job.tier)
-                    job.batches_done = job.progress_cap = 0
-                    job.rel_err = None
-                self._finish(job, JobStatus.DONE)
-                return
 
             try:
                 if job.combined:

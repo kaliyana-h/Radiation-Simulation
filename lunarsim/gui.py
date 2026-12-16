@@ -2060,7 +2060,13 @@ def _stats_line(job) -> str:
 def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     job = default_runner.get(jid) if jid else None
     if job is None:
-        return no_update, no_update, no_update, no_update, True, no_update, no_update
+        if not jid:
+            return no_update, no_update, no_update, no_update, True, no_update, no_update
+        # Jobs live in the GUI process's memory: a service restart drops them
+        # (and stops their Monte Carlo). Say so instead of freezing the tab.
+        return (no_update, f"[lost] run {jid} is no longer on the server — the GUI "
+                "was restarted while it ran. Press Run to start it again.",
+                no_update, no_update, True, no_update, no_update)
     job = _job_with_selected_spe(job, spe_event, spe_sky)
 
     bar = {"background": ACCENT, "height": "100%", "transition": "width .3s",
