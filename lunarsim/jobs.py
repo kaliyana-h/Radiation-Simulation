@@ -32,7 +32,7 @@ from .bridge import RunTier, RunResult, QUICK_LOOK, run_design, SPEScenario, Sou
 from .dosimetry import (assess_composition, GCR_COMPOSITION, GcrModel,
                         current_model, use_model, provenance,
                         FLOOD_LIS_FORM, active_composition, _load_make_source,
-                        horizon_stamp)
+                        horizon_stamp, _gcr_thinwall_applies)
 
 
 # ----------------------------------------------------------------------
@@ -101,6 +101,48 @@ class ConvergedResult:
         must not quote the error bar without checking this: a stdev from 2
         samples is not an error estimate (see PHANTOM_MIN_BATCHES in gui.py)."""
         return len(self.per_batch_dose)
+
+
+@dataclass
+class KernelOnlyResult:
+    """Stands in for a Monte Carlo result when no Monte Carlo was run: a GCR job
+    whose wall is below the thin-wall crossover (dosimetry._gcr_thinwall_applies).
+    There the headline is the precomputed thin-wall kernel fold and the SPE gate is
+    the precomputed SPE fold; both read only the design, so the flood run that used
+    to be launched first (5-10 min) was discarded unread (review 2026-12-08 #4).
+    Carries the design and tier so the GUI and report can treat it like a finished
+    result; dose fields are absent on purpose, so any flood-only code path reached by
+    mistake fails loudly rather than reporting a number nobody computed."""
+    spec: HabitatSpec
+    tier: RunTier
+    n_batches: int = 0
+    total_primaries: int = 0
+    wall_seconds: float = 0.0
+    kernel_only: bool = True
+    returncode: int = 0
+    log_tail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return True
+
+    @property
+    def transmission(self) -> Optional[float]:
+        return None
+
+
+def kernel_only_applies(job: "Job") -> bool:
+    """True when a GCR job can be answered from the thin-wall kernel alone, with no
+    run-time Monte Carlo. LUNARSIM_THINWALL_MC=1 restores the old behaviour (flood run
+    first) for diagnostics."""
+    if os.environ.get("LUNARSIM_THINWALL_MC", "").strip() in ("1", "true", "yes"):
+        return False
+    if not (job.combined or job.composition) or (job.spe is not None and not job.combined):
+        return False
+    try:
+        return bool(_gcr_thinwall_applies(job.spec))
+    except Exception:                     # kernel missing/unreadable: run the MC
+        return False
 
 
 def _combine(spec: HabitatSpec, tier: RunTier,
@@ -1034,6 +1076,15 @@ class LocalThreadRunner(JobRunner):
                     job.batches_done = done
                     job.progress_cap = cap
                     job.rel_err = rel
+
+            if kernel_only_applies(job):
+                with self._lock:
+                    job.phase = "kernel"
+                    job.result = KernelOnlyResult(spec=job.spec, tier=job.tier)
+                    job.batches_done = job.progress_cap = 0
+                    job.rel_err = None
+                self._finish(job, JobStatus.DONE)
+                return
 
             try:
                 if job.combined:

@@ -774,14 +774,20 @@ def _add_scorers(fig, spec, dose, cz, pr, lining_r, label_x, lining_y=None):
 
     # --- inner-wall lining: the headline scorer, a thin ring on the whole
     # inner surface ---------------------------------------------------------
-    ly = lining_r if lining_y is None else lining_y
+    # The leader's tip sits ON the inner wall surface (curved walls: the ring at
+    # ~50 deg; flat walls: the right-hand side wall) and the label hangs inward,
+    # over the empty interior, so it never covers the wall layers or regolith.
+    if lining_y is None:
+        tip_x, tip_y = label_x, lining_r * 0.78
+    else:
+        tip_x, tip_y = lining_r, lining_y
     stxt = "inner-wall lining (skin)"
     if skin_v is not None:
         stxt += f"<br><b>{_overlay_num(skin_v)}</b> {unit}"
-    fig.add_annotation(x=label_x, y=ly * 0.78 if lining_y is None else ly,
+    fig.add_annotation(x=tip_x, y=tip_y,
                        text=stxt, showarrow=True, arrowhead=0, arrowwidth=1,
-                       arrowcolor="#ffd479", ax=30, ay=-26,
-                       xanchor="left", align="left",
+                       arrowcolor="#ffd479", ax=-36, ay=28,
+                       xanchor="right", align="right",
                        font=dict(color="#ffd479", size=10),
                        bgcolor="rgba(11,29,46,0.85)", borderpad=3)
 
@@ -818,7 +824,7 @@ def _cross_cylinder(spec: HabitatSpec, dose=None) -> go.Figure:
                                   c, lab, legend=False))                  # roof cap
     cz, pr = spec.crew_height_cm, spec.phantom_radius_cm   # matches geometry.py
     _add_scorers(fig, spec, dose, cz, pr, lining_r=inner,
-                 label_x=inner * 0.55, lining_y=H * 0.80)
+                 label_x=inner * 0.55, lining_y=H * 0.65)
     fig.update_layout(
         template="plotly_dark", paper_bgcolor=BG, plot_bgcolor=BG,
         margin=dict(l=10, r=10, t=10, b=10), height=470,
@@ -868,7 +874,7 @@ def _cross_buried(spec: HabitatSpec, dose=None) -> go.Figure:
                            font=dict(color="#f0e2cf", size=10))
     cz, pr = spec.crew_height_cm, spec.phantom_radius_cm   # matches geometry.py
     _add_scorers(fig, spec, dose, cz, pr, lining_r=inner,
-                 label_x=inner * 0.55, lining_y=H * 0.80)
+                 label_x=inner * 0.55, lining_y=H * 0.65)
     fig.update_layout(
         template="plotly_dark", paper_bgcolor=BG, plot_bgcolor=BG,
         margin=dict(l=10, r=10, t=10, b=10), height=470,
@@ -944,7 +950,7 @@ def _cross_cylinder_orbit(spec: HabitatSpec, dose=None) -> go.Figure:
                                   c, lab, legend=False))                  # floor cap
     cz, pr = spec.crew_height_cm, spec.phantom_radius_cm
     _add_scorers(fig, spec, dose, cz, pr, lining_r=inner,
-                 label_x=inner * 0.55, lining_y=H * 0.80)
+                 label_x=inner * 0.55, lining_y=H * 0.65)
     pad = (H + 2 * T) * 0.08
     return _orbit_layout(fig, span, -T - pad, H + T + pad)
 
@@ -2025,6 +2031,22 @@ def _job_with_selected_spe(job, spe_event, spe_sky):
     return _dc_replace(job, spe=sc)
 
 
+def _kernel_only(job) -> bool:
+    """The job was answered from the precomputed folds alone (no Monte Carlo)."""
+    return bool(getattr(getattr(job, "result", None), "kernel_only", False))
+
+
+def _stats_line(job) -> str:
+    """Report line describing what produced the numbers: MC statistics, or the
+    kernel fold when no Monte Carlo ran (thin wall)."""
+    if _kernel_only(job):
+        return ("- Engine: precomputed thin-wall kernel fold (Monte Carlo transport "
+                "done offline; no run-time Monte Carlo)")
+    r = job.result
+    return (f"- Statistics: {r.n_batches} batches, "
+            f"{r.total_primaries:,} primaries, {r.wall_seconds:.0f}s")
+
+
 @app.callback(
     Output("progress-bar", "style"), Output("status-line", "children"),
     Output("dose-metrics-body", "children"), Output("dose-analysis-body", "children"),
@@ -2051,8 +2073,12 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         kind = "SPE" if job.spe is not None else "GCR"
     label = ("EVA suit" if any(w.material in SUIT_MATERIALS for w in job.spec.walls)
              else job.spec.name)
-    status = (f"[{job.status.value}] {kind} · {label} — batch "
-              f"{job.batches_done}/{cap}{err} — {job.elapsed:.0f}s")
+    if _kernel_only(job):
+        status = (f"[{job.status.value}] {kind} · {label} — thin wall: precomputed "
+                  f"kernel fold, no Monte Carlo needed — {job.elapsed:.1f}s")
+    else:
+        status = (f"[{job.status.value}] {kind} · {label} — batch "
+                  f"{job.batches_done}/{cap}{err} — {job.elapsed:.0f}s")
 
     terminal = job.status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.CANCELLED)
     if not terminal:
@@ -2080,7 +2106,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         # wall-bred secondaries, so serve the phantom-matched thin-wall kernel fold
         # (ICRP-60 Q(L)) instead. It is spec-only, so it does not depend on the flood
         # lining recording signal -- check it before touching the flood assessments.
-        # Gate 2 (SPE) is unaffected; the flood MC still ran and supplies statistics.
+        # Gate 2 (SPE) is unaffected. Thin-wall jobs no longer run the flood MC at
+        # all (jobs.KernelOnlyResult), so nothing below may read MC dose fields here.
         a_tw = (assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
                                     phi_MV=job.tier.phi_mv,
                                     horizon_deg=_job_horizon(job),
@@ -2092,6 +2119,11 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
             g1_analysis = _thinwall_analysis_body(a_tw, job, calibrated)
             g1_gcr = (None, a_tw, None)
             g1_overlay_skin, g1_phantom = a_tw.annual_msv, None
+        elif _kernel_only(job):
+            msg = html.Div("The thin-wall kernel fold returned no dose for this "
+                           "design. Please report it.",
+                           style={"color": ACCENT, "fontSize": "13px"})
+            return bar, status, no_update, [msg], True, no_update, no_update
         else:
             a = _assess(job.result, skin=False)       # central phantom (noisy)
             a_skin = _assess(job.result, skin=True)   # habitat-wide lining, ICRP-60 Q
@@ -2156,8 +2188,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     # --- chronic GCR branch -------------------------------------------------
     # Thin-wall (direct-transmission) regime: below the ~19 g/cm2 crossover the
     # flood normalisation over-counts wall-bred secondaries, so serve the
-    # phantom-matched kernel fold instead. The flood MC still ran (its statistics
-    # are shown), but the headline is the folded ICRP effective dose.
+    # phantom-matched kernel fold instead. No flood MC runs for these designs
+    # (jobs.KernelOnlyResult); the headline is the folded ICRP effective dose.
     if _gcr_thinwall_applies(job.spec):
         a_tw = assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
                                    phi_MV=job.tier.phi_mv,
@@ -2176,6 +2208,11 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
             return (bar, status, _thinwall_metric_cards(a_tw, job, calibrated),
                     _thinwall_analysis_body(a_tw, job, calibrated), True, report, overlay)
 
+    if _kernel_only(job):
+        msg = html.Div("The thin-wall kernel fold returned no dose for this design. "
+                       "Please report it.",
+                       style={"color": ACCENT, "fontSize": "13px"})
+        return bar, status, no_update, [msg], True, no_update, no_update
     a = _assess(job.result, skin=False)       # central phantom (noisy point dose)
     a_skin = _assess(job.result, skin=True)   # habitat-wide lining, ICRP-60 Q (headline)
     a_skin_nasa = _assess(job.result, skin=True, qf="nasa")  # NASA Q lining (cross-check)
@@ -3188,7 +3225,8 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
 
     A combined run passes BOTH gcr and spe; the two hazards are reported as
     separate gates (never summed). The SPE gate is a fold (no MC of its own);
-    job.result holds the GCR composition and supplies all reported statistics."""
+    job.result holds the GCR composition and supplies all reported statistics (or is a
+    jobs.KernelOnlyResult for thin walls, where no Monte Carlo ran)."""
     spec = job.spec
     stack = " + ".join(f"{w.thickness_cm * 10:g} mm {w.material}" for w in spec.walls)
     stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -3238,9 +3276,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
             L += ["- Regime: thin-wall phantom-matched fold (suit laminate)"
                   + ("" if thinwall else
                      "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only"),
-                  f"- Statistics: {job.result.n_batches} batches, "
-                  f"{job.result.total_primaries:,} primaries, "
-                  f"{job.result.wall_seconds:.0f}s", ""]
+                  _stats_line(job), ""]
             gcr = None          # suit block done; skip the habitat-year block below
     if gcr is not None:
         a, a_skin, *rest = gcr
@@ -3309,8 +3345,7 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
                 qtxt = f", Q={q:.1f}" if q else ""
                 L.append(f"- {c['species']} ({c['group']}): "
                          f"{c['dose_fraction'] * 100:.0f}% of dose{qtxt}")
-        L += [f"- Statistics: {job.result.n_batches} batches, "
-              f"{job.result.total_primaries:,} primaries, {job.result.wall_seconds:.0f}s", ""]
+        L += [_stats_line(job), ""]
 
     if spe is not None:
         s = spe.summary("nasa_30day")
