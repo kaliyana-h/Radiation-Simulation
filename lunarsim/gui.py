@@ -67,11 +67,16 @@ SHAPE_LABELS = {"dome": "Dome (half-sphere)", "cylinder": "Cylinder",
                 "quonset": "Half-cylinder (tunnel)",
                 "buried": "Buried cylinder (regolith-covered)",
                 "eva": "EVA suit"}
-# Regolith terrain (composition only; mass/areal-density identical). Mare is the
-# default and reproduces every shipped anchor; highland is the far-side / polar
-# feldspathic soil with far less Ti+Fe (a weaker secondary-neutron producer).
-SITE_LABELS = {"mare": "Equatorial mare",
-               "highland": "Polar highland"}
+# Regolith type (composition only; mass/areal-density identical). Mare is the
+# default and reproduces every shipped anchor; highland is the feldspathic soil
+# with far less Ti+Fe (a weaker secondary-neutron producer). Soil type, not
+# latitude: highlands also occur near the equator (Apollo 16), and the Moon has
+# no global field, so latitude itself does not change the incident dose.
+SITE_LABELS = {"mare": "Mare (basaltic)",
+               "highland": "Highland (anorthositic)"}
+# Example sites shown under the dropdown once a type is chosen.
+SITE_EXAMPLES = {"mare": "e.g. Apollo 11/12/15/17 sites",
+                 "highland": "e.g. Apollo 16, Artemis south-polar sites"}
 # The suit layers are preset-only: they are consumed by the fixed EVA shape, not
 # offered as free wall materials, so keep them out of the layer-material picker.
 MATERIAL_OPTIONS = [{"label": m.replace("_", " ").capitalize(), "value": m}
@@ -353,7 +358,7 @@ def _location_note(value) -> str:
     if _orbit_block(value) is None:
         return "Habitat on the regolith; sky = upper hemisphere."
     return ("Free-flying closed module: no ground, sky = full sphere less the "
-            "Moon's disc. Regolith site and site horizon do not apply; SPE "
+            "Moon's disc. Regolith type and site horizon do not apply; SPE "
             "arrives from the whole sky. Indicative.")
 
 
@@ -1131,11 +1136,13 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
                  options=_shape_options(ORBIT_DEFAULT),
                  style={"marginBottom": "16px"}),
     html.Div(id="regolith-field", children=[   # surface only (_location_controls)
-    html.Div("Regolith site", style=FIELD_LABEL),
+    html.Div("Regolith type", style=FIELD_LABEL),
     dcc.Dropdown(id="regolith-site", value="mare", clearable=False,
                  options=[{"label": SITE_LABELS[s], "value": s}
                           for s in REGOLITH_SITES],
-                 style={"marginBottom": "16px"})]),
+                 style={"marginBottom": "4px"}),
+    html.Div(id="regolith-example", children=SITE_EXAMPLES["mare"],
+             style={"color": MUTED, "fontSize": "11px", "marginBottom": "16px"})]),
     # Geometry + wall-stack editor. Hidden as a group when the EVA preset is
     # selected (its geometry and suit wall are fixed -- see _geo_controls_vis).
     html.Div(id="geo-controls", children=[
@@ -3399,6 +3406,13 @@ def _save_report(n, report):
         return no_update, "Evaluate a design first — no results to report yet."
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
     return dict(content=report, filename=f"radiation-report-{stamp}.md"), ""
+
+
+@app.callback(Output("regolith-example", "children"), Input("regolith-site", "value"))
+def _regolith_example(site):
+    """Example sites for the chosen regolith type, under the dropdown (kept out of
+    the option labels so the dropdown stays short)."""
+    return SITE_EXAMPLES.get(site, "")
 
 
 # Import is a ONE-SHOT bulk set triggered by a file upload (never by a keystroke),

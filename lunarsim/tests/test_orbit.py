@@ -271,9 +271,6 @@ class SpeOrbit(unittest.TestCase):
         self.assertNotIn("upward-facing", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class CascadeOrbit(unittest.TestCase):
     """GUI cascade in orbit: no regolith, full sphere sky, closed shells."""
@@ -473,3 +470,21 @@ class GuiOrbitControls(unittest.TestCase):
             self.assertTrue(any(sh.type == "rect" for sh in surf.layout.shapes))
             self.assertFalse(any(sh.type == "rect" for sh in orb.layout.shapes))
             self.assertLess(orb.layout.yaxis.range[0], 0.0)
+
+
+class RegolithTypeLabelsTest(unittest.TestCase):
+    """2026-12-16: the regolith option is a soil type, not a latitude."""
+
+    def test_labels_and_examples(self):
+        from lunarsim import gui
+        from lunarsim.spec import REGOLITH_SITES
+        self.assertEqual(gui.SITE_LABELS, {"mare": "Mare (basaltic)",
+                                           "highland": "Highland (anorthositic)"})
+        for s in REGOLITH_SITES:
+            self.assertTrue(gui._regolith_example(s).startswith("e.g. "))
+        for lab in gui.SITE_LABELS.values():
+            self.assertNotRegex(lab.lower(), "equator|polar")
+
+
+if __name__ == "__main__":
+    unittest.main()
