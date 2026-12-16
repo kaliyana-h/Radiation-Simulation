@@ -293,14 +293,13 @@ STATION_PRESETS = {                     # value -> (label, note, shape, r_m, len
     "pressurised": (
         "Pressurised module (generic)",
         "Aluminium cylinder, 18.5 mm = 5.0 g/cm² Al: the 'equipped room' of "
-        "Wilson et al. (NTRS 20040100724), hull plus racks and equipment. "
-        "Generic, not a specific Gateway module; size notional (r 2.0 m, 6 m long).",
+        "Wilson et al. Generic, not a specific Gateway module; size notional (r 2.0 m, 6 m long).",
         "cylinder", 2.0, 6.0, [{"m": "aluminium", "t": 18.5}]),
     "shelter": (
         "Storm shelter (generic)",
         "5.0 g/cm² Al module wall lined with 50 mm water (5.0 g/cm²) = 10 g/cm², "
-        "the storm shelter of Wilson et al. (NTRS 20040100724) built from water / "
-        "supplies as in Ewert et al. 2017 (NTRS 20170007947). Generic; size "
+        "the storm shelter of Wilson et al. built from water / "
+        "supplies as in Ewert et al. 2017. Generic; size "
         "notional (r 1.5 m, 2 m long, crew-quarters scale).",
         "cylinder", 1.5, 2.0, [{"m": "water", "t": 50.0}, {"m": "aluminium", "t": 18.5}]),
 }
