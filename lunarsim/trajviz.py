@@ -180,8 +180,9 @@ _SECONDARY_HEX = "#5aa9e6"
 def build_figure(run_dir, spec=None, max_tracks: int = 4000,
                  title: str | None = None, colour_by: str = "family",
                  show: str = "all", orbit: bool = False):
-    """Plotly 3-D figure: habitat dome shells + reconstructed particle tracks.
-    orbit=True draws closed spheres and no regolith planes.
+    """Plotly 3-D figure: habitat wall shells (in the design's shape) +
+    reconstructed particle tracks. orbit=True draws the closed module (sphere, or
+    cylinder with its floor) and no regolith planes.
 
     colour_by : "family" colours by particle type (proton/neutron/...), with
                 primaries drawn bold/solid and secondaries thin/translucent.
@@ -202,10 +203,9 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
 
     fig = go.Figure()
 
-    # --- habitat wall shells as translucent hemispheres ---
+    # --- habitat walls as translucent shells in the design's own shape ---
     if spec is not None:
-        for (ri, ro), layer in zip(spec.layer_radii_cm(), spec.walls):
-            _add_hemisphere(fig, go, ro, layer.material, full=orbit)
+        _add_habitat(fig, go, spec, orbit)
         # phantom marker at crew height (matches geometry.py)
         cz = spec.crew_height_cm
         fig.add_trace(go.Scatter3d(
@@ -219,7 +219,8 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
         # two legend entries: incoming GCR vs shielding-born secondaries
         groups = [("GCR primary (from sky)", _PRIMARY_HEX, 5, 1.0,
                    [t for t in tracks if is_primary(t)]),
-                  ("secondary (born in shield or ground)", _SECONDARY_HEX, 2, 0.5,
+                  ("secondary (born in the module walls)" if orbit else
+                   "secondary (born in shield or ground)", _SECONDARY_HEX, 2, 0.5,
                    [t for t in tracks if not is_primary(t)])]
         for name, hexc, width, alpha, grp in groups:
             if not grp:
@@ -254,8 +255,15 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
                     showlegend=not shown_legend, connectgaps=False))
                 shown_legend = True
 
-    rng = (spec.outer_radius_cm * 1.15) if spec is not None else 500
-    floor = -rng if orbit else -_GROUND_VIEW_FRAC * rng
+    # view box sized to the design's real extent (a 6 m module must fit, not
+    # just its 2 m radius); dome views are unchanged (1.15 x outer radius)
+    if spec is not None:
+        xy_half, zbot, ztop = _habitat_extent(spec, orbit)
+    else:
+        xy_half, zbot, ztop = 435.0, (-435.0 if orbit else 0.0), 435.0
+    margin = 0.15 * max(xy_half, ztop)
+    rng = xy_half + margin
+    floor = zbot - margin if orbit else -_GROUND_VIEW_FRAC * rng
     for z, name in (() if orbit else _REGOLITH_PLANES):
         if z >= floor:
             _add_ground_plane(fig, go, z, rng, name)
@@ -264,7 +272,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
         scene=dict(
             xaxis=dict(title="x [cm]", range=[-rng, rng]),
             yaxis=dict(title="y [cm]", range=[-rng, rng]),
-            zaxis=dict(title="z [cm]", range=[floor, rng]),
+            zaxis=dict(title="z [cm]", range=[floor, ztop + margin]),
             aspectmode="data",
             camera=dict(eye=dict(x=1.7, y=1.7, z=1.1)),  # pulled back so it fits
             bgcolor="#0d0d0f"),
@@ -306,6 +314,77 @@ def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24,
     fig.add_trace(go.Mesh3d(
         x=xs, y=ys, z=zs, alphahull=0, opacity=0.10,
         color="#9aa0a6", name=name, showlegend=True, hoverinfo="name"))
+
+
+def _habitat_extent(spec, orbit: bool = False) -> tuple[float, float, float]:
+    """(xy half-width, z bottom, z top) [cm] of the solid design, matching the
+    geometry.py placement of each shape (cylinder/buried barrels stand on z=0 and
+    stack their roof upward; the orbit cylinder adds a mirrored floor below 0)."""
+    outer, inner = spec.outer_radius_cm, spec.inner_radius_cm
+    wall = outer - inner
+    H = spec.effective_height_cm
+    if spec.shape == "cylinder":
+        return outer, (-wall if orbit else 0.0), H + wall
+    if spec.shape == "quonset":
+        return max(outer, H / 2.0 + wall), 0.0, outer
+    if spec.shape == "buried":
+        from . import geometry
+        r = inner + geometry._buried_side_cm(spec)
+        return r, 0.0, H + wall + spec.burial_depth_cm
+    return outer, (-outer if orbit else 0.0), outer       # dome / orbit sphere
+
+
+def _add_hull(fig, go, xs, ys, zs, name: str, colour: str = "#9aa0a6",
+              opacity: float = 0.10):
+    """Translucent convex-hull mesh through the given points."""
+    fig.add_trace(go.Mesh3d(x=xs, y=ys, z=zs, alphahull=0, opacity=opacity,
+                            color=colour, name=name, showlegend=True,
+                            hoverinfo="name"))
+
+
+def _cyl_points(radius, z0, z1, n=48, half=False, axis_y=False):
+    """Rim points of a (half-)cylinder; axis z (or y for the lying quonset)."""
+    top = math.pi if half else 2 * math.pi
+    xs, ys, zs = [], [], []
+    for a in (z0, z1):
+        for j in range(n + 1):
+            v = j * top / n
+            c, s_ = radius * math.cos(v), radius * math.sin(v)
+            if axis_y:      # arch over the ground: x across, z up, y along the axis
+                xs.append(c); ys.append(a); zs.append(s_)
+            else:
+                xs.append(c); ys.append(s_); zs.append(a)
+    return xs, ys, zs
+
+
+def _add_habitat(fig, go, spec, orbit: bool = False):
+    """Draw each wall layer in the design's own shape (one hull per layer)."""
+    inner, H = spec.inner_radius_cm, spec.effective_height_cm
+    if spec.shape == "dome":
+        for (_ri, ro), layer in zip(spec.layer_radii_cm(), spec.walls):
+            _add_hemisphere(fig, go, ro, layer.material, full=orbit)
+        return
+    if spec.shape == "cylinder":
+        for (_ri, ro), layer in zip(spec.layer_radii_cm(), spec.walls):
+            t = ro - inner                       # caps stack out by the same amount
+            _add_hull(fig, go, *_cyl_points(ro, -t if orbit else 0.0, H + t),
+                      layer.material)
+        return
+    if spec.shape == "quonset":
+        for (_ri, ro), layer in zip(spec.layer_radii_cm(), spec.walls):
+            hl = H / 2.0 + (ro - inner)
+            _add_hull(fig, go, *_cyl_points(ro, -hl, hl, half=True, axis_y=True),
+                      layer.material)
+        return
+    if spec.shape == "buried":
+        from . import geometry
+        wall = spec.total_wall_cm
+        _add_hull(fig, go, *_cyl_points(inner, 0.0, H + wall), "crew volume + ceiling")
+        _add_hull(fig, go, *_cyl_points(inner + geometry._buried_side_cm(spec), 0.0,
+                                        H + wall + spec.burial_depth_cm),
+                  "regolith berm + overburden", colour="#b08a5a", opacity=0.08)
+        return
+    raise ValueError(f"unknown shape {spec.shape!r}")
 
 
 def write_html(run_dir, out=None, spec=None, title=None,

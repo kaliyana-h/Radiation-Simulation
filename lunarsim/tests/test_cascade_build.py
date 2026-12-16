@@ -92,6 +92,41 @@ class CascadeSkySource(unittest.TestCase):
         self.assertLess(lo, 0)
         self.assertTrue(any(t.name == "regolith layers" for t in fig.data))
 
+    def test_figure_fits_orbit_cylinder(self):
+        # 2026-12-16: a 2 m x 6 m orbit module was drawn as a 2 m sphere in a
+        # +-2.3 m box; the view must now hold the whole closed cylinder
+        spec = replace(_dome_spec(), shape="cylinder", inner_radius_cm=200.0,
+                       height_cm=600.0)
+        d = Path(tempfile.mkdtemp())
+        fig = trajviz.build_figure(d, spec=spec, orbit=True)
+        lo, hi = fig.layout.scene.zaxis.range
+        wall = spec.total_wall_cm
+        self.assertLess(lo, -wall)
+        self.assertGreater(hi, 600.0 + wall)
+        self.assertGreater(fig.layout.scene.xaxis.range[1], spec.outer_radius_cm)
+        self.assertFalse(any(t.name == "regolith layers" for t in fig.data))
+        meshes = [t for t in fig.data if t.type == "mesh3d"]
+        self.assertEqual(len(meshes), len(spec.walls))
+        self.assertAlmostEqual(max(meshes[-1].z), 600.0 + wall, places=3)
+        self.assertAlmostEqual(min(meshes[-1].z), -wall, places=3)
+
+    def test_figure_dome_view_unchanged(self):
+        spec = _dome_spec()
+        fig = trajviz.build_figure(Path(tempfile.mkdtemp()), spec=spec)
+        self.assertAlmostEqual(fig.layout.scene.xaxis.range[1],
+                               1.15 * spec.outer_radius_cm, places=6)
+        self.assertAlmostEqual(fig.layout.scene.zaxis.range[1],
+                               1.15 * spec.outer_radius_cm, places=6)
+
+    def test_figure_draws_every_shape(self):
+        for shape in ("cylinder", "quonset", "buried"):
+            spec = replace(_dome_spec(), shape=shape)
+            fig = trajviz.build_figure(Path(tempfile.mkdtemp()), spec=spec)
+            xy, zb, zt = trajviz._habitat_extent(spec)
+            self.assertGreater(fig.layout.scene.zaxis.range[1], zt, shape)
+            self.assertTrue(any(t.type == "mesh3d" and t.name != "regolith layers"
+                                for t in fig.data), shape)
+
     def test_time_of_flight_scored(self):
         text = self._text()
         tags = set(re.findall(r'b:Sc/(\w+)/IncludeTimeOfFlight = "true"', text))
