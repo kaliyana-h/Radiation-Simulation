@@ -143,6 +143,15 @@ def chi2_sf(x: float, k: int) -> float:
 def scatter(values: list[float], rels: list[float]) -> dict:
     """Seed-scatter statistics of independent samples with REPORTED relative errors."""
     n = len(values)
+    if not all(math.isfinite(r) and r > 0 for r in rels):
+        # no usable batch error (e.g. a 1-batch smoke run): plain mean, scatter only
+        mu = sum(values) / n
+        sd = (math.sqrt(sum((v - mu) ** 2 for v in values) / (n - 1)) / mu
+              if n > 1 else float("nan"))
+        nan = float("nan")
+        return {"n": n, "mean": mu, "rel_pooled": nan, "rms_rel_reported": nan,
+                "chi2": nan, "dof": max(n - 1, 0), "chi2_dof": nan, "p": nan,
+                "sd_rel": sd, "sd_ratio": nan, "sd_ratio_err": nan, "birge": 1.0}
     sig = [v * r for v, r in zip(values, rels)]
     w = [1.0 / s ** 2 for s in sig]
     m = sum(wi * v for wi, v in zip(w, values)) / sum(w)
@@ -180,10 +189,16 @@ def load(path: Path) -> dict:
     out: dict = {}
     for (d, ph, so, _rd, _t), r in sorted(last.items(), key=lambda kv: (kv[0][0], kv[0][1],
                                                                        int(kv[0][2]))):
-        n = wsf._norm(r)
+        n = _norm_row(r)
         n["seed_offset"] = int(so)
         out.setdefault((d, ph), []).append(n)
     return out
+
+
+def _norm_row(r: dict) -> dict:
+    """wsf._norm, but a blank cell (a 1-batch run has no batch error) reads as NaN
+    instead of crashing; scatter() then shows that quantity's error as n/a."""
+    return wsf._norm({k: (v if v not in ("", None) else "nan") for k, v in r.items()})
 
 
 def done_keys(path: Path) -> set:

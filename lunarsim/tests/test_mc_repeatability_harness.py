@@ -104,6 +104,20 @@ class McRepeatabilityHarness(unittest.TestCase):
             self.assertGreater(eq, 0.0)
             self.assertGreaterEqual(eqi, eq)
 
+    def test_report_tolerates_one_batch_rows_with_blank_errors(self):
+        # the 1-round smoke run writes blank rel_err cells (no batch scatter)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "r.csv"
+            for ph, v in (("qgsp", 179.2), ("shielding", 84.2)):
+                row = self._row("al54", ph, 10000, v, rounds=1, tier="quick")
+                for k in ("phantom_rel", "skin_rel", "phantom_eq_rel", "skin_eq_rel"):
+                    row[k] = ""
+                self.m.append_row(path, row)
+            res = self.m.report(path)
+            s = res[("al54", "shielding", "phantom E")]
+            self.assertAlmostEqual(s["mean"], 84.2)
+            self.assertTrue(math.isnan(s["chi2_dof"]))
+
     def test_csv_header_has_physics_columns(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "r.csv"
