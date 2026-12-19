@@ -103,6 +103,21 @@ class McRepeatabilityHarness(unittest.TestCase):
             self.assertAlmostEqual(q, 166.0 / 151.0, delta=0.002)
             self.assertGreater(eq, 0.0)
             self.assertGreaterEqual(eqi, eq)
+            rb = res[("al54", "qgsp", "phantom E", "robust")]
+            self.assertAlmostEqual(rb["plain"], 166.0 / 151.0, delta=1e-9)
+
+    def test_robust_ratios_on_pc_physics_ab_2026_12_19(self):
+        """The PC per-seed phantom E: weighted QGSP reads ~0.72, plain/paired ~0.86/0.88."""
+        ftfp = [186.57, 218.35, 182.39, 163.51, 159.27, 155.05]
+        qgsp = [138.49, 128.87, 159.55, 190.59, 193.10, 108.73]
+        rb = self.m.robust_ratios(qgsp, ftfp)
+        self.assertAlmostEqual(rb["plain"], 0.863, delta=0.002)
+        self.assertAlmostEqual(rb["plain_err"], 0.091, delta=0.002)
+        self.assertAlmostEqual(rb["paired"], 0.881, delta=0.002)
+        self.assertAlmostEqual(rb["paired_err"], 0.104, delta=0.002)
+        one = self.m.robust_ratios([2.0], [4.0])
+        self.assertEqual(one["plain"], 0.5)
+        self.assertTrue(math.isnan(one["paired_err"]))
 
     def test_report_tolerates_one_batch_rows_with_blank_errors(self):
         # the 1-round smoke run writes blank rel_err cells (no batch scatter)

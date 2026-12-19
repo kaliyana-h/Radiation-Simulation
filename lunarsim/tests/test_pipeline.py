@@ -1547,7 +1547,7 @@ class TestArealDensityConfidence(unittest.TestCase):
     def test_gate_band_reports_small_step(self):
         msg = dosimetry.areal_density_confidence(19.0)["message"]
         self.assertNotIn("1.2x", msg)
-        self.assertIn("4%", msg)
+        self.assertIn("9%", msg)
 
     def test_gate_band_is_low_confidence(self):
         for ad in (13.0, 19.0, 25.0, 39.0):

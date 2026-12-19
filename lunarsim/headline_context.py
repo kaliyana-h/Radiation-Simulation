@@ -20,6 +20,7 @@ from .dosimetry import (DEFAULT_QUALITY_FACTOR, NASA_Q_ORGAN_RATIO,
 
 NEAR_GATE_FRAC = 0.20          # +/-20% of the crossover areal density
 DEFAULT_CROSSOVER_GCM2 = 19.0  # kernel meta "crossover_gcm2" (all shipped kernels)
+ORBIT_CROSSOVER_GCM2 = 50.0    # orbit hand-off (dosimetry.ORBIT_CROSSOVER_GCM2, 2026-12-19)
 
 ENGINE_TEXT = {
     "kernel": ("Engine: thin-wall kernel fold — precomputed phantom-matched R(E) "
@@ -58,7 +59,11 @@ PHYSICS_LIST_REL = 0.074   # QMD vs modular fragmentation (fragmentation_sensiti
 CEILING_SURFACE = 0.015    # +1.5% at 0 g/cm2 ...
 CEILING_DEEP = 0.04        # ... growing to +4% at 50 g/cm2
 CEILING_DEEP_GCM2 = 50.0
-GATE_STEP = 1.037          # kernel->flood headline step at the 19 g/cm2 crossover:
+GATE_STEP = 1.092          # kernel->flood headline step at the 19 g/cm2 crossover.
+                           # 2026-12-19 CAL 0.94932 -> 1.0 rescales the flood side:
+                           # 215.5 / 0.94932 = 227.0, / 207.9 = 1.092 (DERIVED, not
+                           # re-measured; the next validation-suite run checks it).
+                           # Was 1.037 at CAL 0.949:
                            # flood skin 215.5 (+/-0.6%, MEASURED 2026-11-16) / kernel E
                            # 207.9 (Al dome) since the 2026-12-14 regolith-floor kernel
                            # promotion (paper/kernel_floor_probe.py, 180 cm floor arms,
@@ -71,8 +76,8 @@ GATE_STEP = 1.037          # kernel->flood headline step at the 19 g/cm2 crossov
 # -> organ-E quantity switch, part of which was the regolith-albedo neutron share the
 # kernel had no floor for (review 2026-12-08 #3). The floor lift lands on both parts
 # (E x1.18, skin x1.12 at 19), so that split is RETIRED, not re-measured: the residual
-# 1.037 is inside the lift's own +/-6% and is reported unsplit. The band term uses
-# the full GATE_STEP as before.
+# (1.037 then, 1.092 at CAL 1.0) is reported unsplit. The band term uses the full
+# GATE_STEP as before.
 GATE_STEP_ENGINE = GATE_STEP   # residual, unsplit since the 2026-12-14 floor promotion
 GATE_STEP_QUANTITY = 1.0
 # Flux below the kernel's lowest energy node is dropped by the fold (kernel engine
@@ -82,12 +87,20 @@ GATE_STEP_QUANTITY = 1.0
 BOTTOM_NODE_BIAS = ((0.0, 0.05), (2.025, 0.03), (10.0, 0.0))
 NASA_Q_RATIO = NASA_Q_ORGAN_RATIO  # 1.20, ICRP-60 -> NASA/Cucinotta Q at the organ level (Option C
                            # i3); a CONVENTION choice, reported, not added to the band
-# Flood normalisation: the shipped CAL 0.94932 is a historical re-anchor; the
-# geometric gauge ray-trace and the PC per-species measure give CAL_phys ~0.999
-# (2026-11-05), so the flood reads ~5% LOW. User decision: KEEP CAL, document it.
-# Flood engine only (the kernel is normalised to the free-field flux directly).
-CAL_SHIPPED = 0.94932
+# Flood normalisation. Until 2026-12-19 the shipped CAL was 0.94932, a historical
+# re-anchor that read ~5% low of the geometric CAL_phys 0.999 +/- 0.026 (gauge
+# ray-trace; PC per-species measure 0.981 +/- 0.031, 2026-11-05). USER DECISION
+# 2026-12-19: CAL = 1.0, the geometric value. The one-sided "~5% low" band term is
+# replaced by the derivation's own symmetric +/-2.6%. Flood engine only (the kernel
+# is normalised to the free-field flux directly).
+CAL_SHIPPED = 1.0
 CAL_PHYS = 0.999
+CAL_REL = 0.026
+# Orbit hand-off step at 50 g/cm2 (flood / kernel): the pooled PC orbit check
+# (paper/orbit_flood_check.py, 4 seeds, 2026-12-18) read flood/kernel skin
+# 0.92 / 0.89 / 0.91 at 19 / 30 / 54 g/cm2 at CAL 0.949, flat with depth; at CAL 1.0
+# that is ~0.96, so in orbit the kernel reads slightly HIGH of the flood.
+ORBIT_GATE_STEP = 0.96
 # Delta-ray Q convention: giving an ion's delta electrons the parent's Q (instead
 # of their own L) raises E by +0.34% at 54 g/cm2 and +1.8% at 19 (paired parent-Q
 # twin, full-composition fold, 2026-11-18; a LOWER bound). User decision: keep
@@ -291,17 +304,25 @@ def systematic_band(ad_gcm2: float, engine: str,
                       "lo": 1.0, "hi": 1 + _bottom_node_bias(ad_gcm2),
                       "kind": "bias", "in_band": True})
     if engine == "flood":
-        terms.append({"key": "cal", "label": "flood normalisation (CAL ~5% low)",
-                      "lo": 1.0, "hi": CAL_PHYS / CAL_SHIPPED,
-                      "kind": "bias", "in_band": True})
+        terms.append({"key": "cal",
+                      "label": f"flood normalisation (geometric CAL, ±{CAL_REL:.1%})",
+                      "lo": 1 / (1 + CAL_REL), "hi": 1 + CAL_REL, "kind": "sym",
+                      "in_band": True})
+    orbit = crossover_gcm2 == ORBIT_CROSSOVER_GCM2
+    gate_step = ORBIT_GATE_STEP if orbit else GATE_STEP
     w = _gate_weight(ad_gcm2, crossover_gcm2)
     if w > 0:
-        step = 1 + (GATE_STEP - 1) * w
-        # the kernel reads low of the flood at the hand-off, the flood high
-        lo, hi = (1.0, step) if engine == "kernel" else (1 / step, 1.0)
-        terms.append({"key": "gate",
-                      "label": (f"engine hand-off (≈×{GATE_STEP:.2f} residual, kernel "
-                                f"floor-lifted; lining H → organ E unsplit)"),
+        step = 1 + (gate_step - 1) * w
+        # Surface: the kernel reads low of the flood at the hand-off (step > 1).
+        # Orbit: the kernel reads slightly high (step < 1). Either way the term
+        # spans the other engine's value from this one.
+        x = step if engine == "kernel" else 1 / step
+        lo, hi = min(1.0, x), max(1.0, x)
+        label = (f"engine hand-off (orbit, flood/kernel ≈×{gate_step:.2f} at "
+                 f"{crossover_gcm2:.0f} g/cm²)" if orbit else
+                 f"engine hand-off (≈×{gate_step:.2f} residual, kernel "
+                 f"floor-lifted; lining H → organ E unsplit)")
+        terms.append({"key": "gate", "label": label,
                       "lo": lo, "hi": hi, "kind": "bias", "in_band": True})
     terms.append({"key": "q_model", "label": "quality-factor convention (NASA Q)",
                   "lo": 1.0, "hi": NASA_Q_RATIO, "kind": "bias", "in_band": False})
@@ -349,7 +370,8 @@ def headline_flags(ad_gcm2: float, engine: str, quality_factor=None,
         raise ValueError(f"unknown engine {engine!r}")
     flags = [{"key": "engine", "level": "info", "text": ENGINE_TEXT[engine]}]
 
-    band = areal_density_confidence(ad_gcm2)
+    band = areal_density_confidence(
+        ad_gcm2, orbit=crossover_gcm2 == ORBIT_CROSSOVER_GCM2)
     flags.append({"key": "confidence", "level": CONFIDENCE_LEVEL[band["level"]],
                   "label": band["label"],
                   "text": f"Confidence: {band['level'].upper()} ({band['label']}) — "

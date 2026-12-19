@@ -46,6 +46,7 @@ from .geometry import _enclosing_radius_cm, check_orbit_shape
 from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_NOTE,
                                ENGINE_TEXT,
                                systematic_band, band_text, spe_phantom_note,
+                               DEFAULT_CROSSOVER_GCM2, ORBIT_CROSSOVER_GCM2,
                                spe_skin_note, SKIN_MAX_LABEL, SKIN_MAX_TOOLTIP)
 from .jobs import default_runner, JobStatus, ConvergedComposition
 from .trajviz import run_cascade, build_figure
@@ -2118,9 +2119,9 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
                                     phi_MV=job.tier.phi_mv,
                                     horizon_deg=_job_horizon(job),
                                     **_job_orbit_kw(job))
-                if _gcr_thinwall_applies(job.spec) else None)
+                if _gcr_thinwall_applies(job.spec, orbit=_job_is_orbit(job)) else None)
         if a_tw is not None:
-            calibrated = _gcr_thinwall_calibrated(job.spec)
+            calibrated = _gcr_thinwall_calibrated(job.spec, orbit=_job_is_orbit(job))
             g1_metrics = _thinwall_metric_cards(a_tw, job, calibrated)
             g1_analysis = _thinwall_analysis_body(a_tw, job, calibrated)
             g1_gcr = (None, a_tw, None)
@@ -2196,13 +2197,13 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     # flood normalisation over-counts wall-bred secondaries, so serve the
     # phantom-matched kernel fold instead. No flood MC runs for these designs
     # (jobs.KernelOnlyResult); the headline is the folded ICRP effective dose.
-    if _gcr_thinwall_applies(job.spec):
+    if _gcr_thinwall_applies(job.spec, orbit=_job_is_orbit(job)):
         a_tw = assess_gcr_thinwall(job.spec, mission_days=SCORING_MISSION_DAYS,
                                    phi_MV=job.tier.phi_mv,
                                    horizon_deg=_job_horizon(job),
                                    **_job_orbit_kw(job))
         if a_tw is not None:
-            calibrated = _gcr_thinwall_calibrated(job.spec)
+            calibrated = _gcr_thinwall_calibrated(job.spec, orbit=_job_is_orbit(job))
             report = _report_text(job, gcr=(None, a_tw, None), thinwall=calibrated)
             overlay = ({"sig": _spec_sig(job.spec), "skin": _per_hour_msv(a_tw),
                         "phantom": None, "unit": "mSv/h",
@@ -2612,7 +2613,8 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
                      "indicative")
     banner = _footprint_banner(job.result.spec) if job.result is not None else None
     context = headline_flags(job.spec.areal_density_gcm2(), "flood",
-                             card_assess.quality_factor)
+                             card_assess.quality_factor,
+                             crossover_gcm2=_job_xover(job))
     if is_q_fallback(card_assess.quality_factor):
         qf_label = f"flat Q = {card_assess.quality_factor:g} (fallback)"
     return ([banner] if banner else []) + [
@@ -2621,7 +2623,8 @@ def _metric_cards(a, a_skin, s, job, a_skin_nasa=None):
                              "(effective-dose proxy)",
                     career_assess=career_basis(card_assess, cmp_nasa)[0],
                     cmp_line=cmp_line, size_note=size_note, context=context,
-                    band=systematic_band(job.spec.areal_density_gcm2(), "flood")),
+                    band=systematic_band(job.spec.areal_density_gcm2(), "flood",
+                                    crossover_gcm2=_job_xover(job))),
         metric_card("Absorbed dose",
                     f"{ab.dose_rate_ugy_day / 1000:.3f} mGy/day",
                     f"= {ab.annual_mgy:.1f} mGy/year"),
@@ -2660,7 +2663,8 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
                         f"{cmp_nasa.annual_msv:.1f} mSv/year"))
     rows += [
         _band_kv(head.annual_msv if head is not None else None,
-                 systematic_band(job.spec.areal_density_gcm2(), "flood")),
+                 systematic_band(job.spec.areal_density_gcm2(), "flood",
+                                    crossover_gcm2=_job_xover(job))),
         _kv("Crew-phantom dose (point, diagnostic)", phantom_pt),
         _kv("Absorbed dose rate", f"{s['dose_rate_uGy_per_day'] / 1000:.4f} mGy/day"),
         _kv("Dose-equivalent rate (H = Q·D)", f"{aeq.equiv_rate_msv_day:.3f} mSv/day"),
@@ -2675,12 +2679,12 @@ def _analysis_body(a, a_skin, s, job, a_skin_nasa=None):
         _kv("Statistics", f"{job.result.n_batches} batches, "
             f"{job.result.total_primaries:,} primaries, {job.result.wall_seconds:.0f}s"),
         *_species_breakdown(a_skin),
-        html.Div("Above ~19 g/cm² the headline is the geometry-aware flood "
-                 "wall-lining dose; below it, the thin-wall kernel fold. The two "
-                 "engines hand off at the ~19 g/cm² gate, the least-certain point of "
-                 "the sweep. Since the regolith ground albedo was added to the kernel "
-                 "(2026-12-14) the two agree to ~4% at the gate, the kernel "
-                 "slightly lower; the true value sits between them near the "
+        html.Div(f"Above ~{_job_xover(job):.0f} g/cm² the headline is the "
+                 "geometry-aware flood wall-lining dose; below it, the thin-wall "
+                 "kernel fold. The two engines hand off at that gate, the "
+                 "least-certain point of the sweep. On the surface (gate ~19) the "
+                 "flood reads ~9% above the kernel there; in orbit (gate 50) ~4% "
+                 "below. The true value sits between them near the "
                  "gate. The systematic band (row above; hover the score-card ±) carries "
                  "this hand-off step plus the GCR-model, cross-code transport, "
                  "energy-ceiling and flood-normalisation spreads; the ± beside the "
@@ -2753,20 +2757,29 @@ def _job_orbit_kw(job) -> dict:
     return {"orbit": True, "moon_block": float(getattr(t, "moon_block", 0.0) or 0.0)}
 
 
+def _job_is_orbit(job) -> bool:
+    return bool(_job_orbit_kw(job))
+
+
+def _job_xover(job) -> float:
+    """Kernel->flood hand-off for this job: 50 g/cm2 in orbit, ~19 on the surface."""
+    return ORBIT_CROSSOVER_GCM2 if _job_is_orbit(job) else DEFAULT_CROSSOVER_GCM2
+
+
 def _orbit_note_text(job, kernel):
     """Orbit caveat (None on the surface). Kernel: the no-ground (pre-floor) kernel
-    x 2(1 - f) is exact for its spherical-shell geometry. Flood: CAL was fixed on
-    the surface, where the gauge also saw lunar albedo, so an orbit flood reads
-    ~4% low. Neither engine is PC-checked in orbit, and the seam between them is
-    unmeasured there; low orbit has no lunar albedo."""
+    x 2(1 - f) is exact for its spherical-shell geometry; it serves orbit designs up
+    to 50 g/cm2. Flood (>= 50 g/cm2 in orbit): the PC orbit check (2026-12-18,
+    pooled) put the flood at ~0.96x the kernel with CAL 1.0, flat with depth; low
+    orbit has no lunar albedo."""
     kw = _job_orbit_kw(job)
     if not kw:
         return None
     f = kw["moon_block"]
-    parts = [f"Orbit (candidate, not yet PC-checked): full sky less the Moon's "
+    parts = [f"Orbit: full sky less the Moon's "
              f"{100 * f:.2g}%, dose ×{2 * (1 - f):.3f} of the surface hemisphere"]
     parts.append("; no-ground thin-wall kernel" if kernel else
-                 "; flood calibrated on the surface, likely ~4% low here")
+                 "; flood ~4% below the kernel in orbit (measured, within noise)")
     if f > 0.05:
         parts.append("; lunar albedo (neutrons/protons off the Moon) not modelled")
     return "".join(parts) + "."
@@ -2904,7 +2917,8 @@ def _suit_metric_cards(a, job, calibrated):
     ad = job.spec.areal_density_gcm2()
     return [
         _suit_score_card(a, _gcr_pm(a.rel_err, a, brief=True),
-                         context=headline_flags(ad, "kernel", a.quality_factor),
+                         context=headline_flags(ad, "kernel", a.quality_factor,
+                                                crossover_gcm2=_job_xover(job)),
                          size_note=size_note),
         metric_card("Absorbed dose rate", f"{a.dose_rate_ugy_day / 24000:.3g} mGy/h",
                     f"= {a.dose_rate_ugy_day / 1000:.3f} mGy/day"),
@@ -2967,8 +2981,10 @@ def _thinwall_metric_cards(a, job, calibrated):
                     cmp_line=None,
                     size_note=size_note,
                     context=headline_flags(job.spec.areal_density_gcm2(), "kernel",
-                                           a.quality_factor),
-                    band=systematic_band(job.spec.areal_density_gcm2(), "kernel"),
+                                           a.quality_factor,
+                                           crossover_gcm2=_job_xover(job)),
+                    band=systematic_band(job.spec.areal_density_gcm2(), "kernel",
+                                    crossover_gcm2=_job_xover(job)),
                     career_assess=career_basis(a)[0]),
         metric_card("Absorbed dose", f"{a.dose_rate_ugy_day / 1000:.3f} mGy/day",
                     f"= {a.annual_mgy:.1f} mGy/year"),
@@ -2996,7 +3012,8 @@ def _thinwall_analysis_body(a, job, calibrated):
     return [
         _kv("◆ PROTECTION SCORE (organ-weighted effective dose, ICRP-60 Q(L))",
             f"{a.annual_msv:.1f} mSv/year{_gcr_pm(a.rel_err, a)}"),
-        _band_kv(a.annual_msv, systematic_band(job.spec.areal_density_gcm2(), "kernel")),
+        _band_kv(a.annual_msv, systematic_band(job.spec.areal_density_gcm2(), "kernel",
+                                    crossover_gcm2=_job_xover(job))),
         _kv("Verdict (NASA career limit, NASA-Q)", career_basis(a)[0].verdict("career")),
         _kv("Absorbed dose rate", f"{a.dose_rate_ugy_day / 1000:.4f} mGy/day"),
         _kv("Effective dose rate (organ-weighted Q·D)", f"{a.equiv_rate_msv_day:.3f} mSv/day"),
@@ -3008,7 +3025,7 @@ def _thinwall_analysis_body(a, job, calibrated):
         _kv("GCR flux used (free-field)", f"{a.real_flux_cm2_s:.2f} /cm²/s"),
         _kv("Method", "phantom-matched kernel fold" + calib_note),
         *_species_breakdown(a),
-        html.Div("Below ~19 g/cm² the wall is too thin to build a full secondary "
+        html.Div(f"Below ~{_job_xover(job):.0f} g/cm² the wall is too thin to build a full secondary "
                  "shower, so crew dose is direct primary transmission — the flood "
                  "normalisation (right behind thick shielding) over-counts here. Dose "
                  "is instead folded from each GCR ion's spectrum against a precomputed "
@@ -3316,7 +3333,8 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
               f"{head.fraction_of('esa_career') * 100:.0f}% used, "
               f"{head.verdict('esa_career')}"]
         engine = "kernel" if thinwall is not None else "flood"
-        band = systematic_band(spec.areal_density_gcm2(), engine)
+        band = systematic_band(spec.areal_density_gcm2(), engine,
+                               crossover_gcm2=_job_xover(job))
         L.append(f"- Systematic band: {band_text(head.annual_msv, band)} "
                  f"(×{band['lo']:.2f}–{band['hi']:.2f}; separate from the ±, which is MC ⊕ φ)")
         for t in band["terms"]:
@@ -3327,17 +3345,18 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
         if head.provenance:
             L.append(f"- Provenance: `{provenance_str(head.provenance)}`")
         for f in headline_flags(spec.areal_density_gcm2(), engine,
-                                head.quality_factor):
+                                head.quality_factor,
+                                crossover_gcm2=_job_xover(job)):
             mark = "⚠ " if f["level"] in ("warn", "alert") else ""
             L.append(f"- {mark}{f['text']}")
         if thinwall is not None:
-            L += ["- Regime: thin-wall phantom-matched fold (wall < ~19 g/cm², below "
+            L += [f"- Regime: thin-wall phantom-matched fold (wall < ~{_job_xover(job):.0f} g/cm², below "
                   "the flood-normalisation crossover — direct primary transmission, "
                   "not the wall-bred secondary field)"
                   + ("" if thinwall else
                      "  ⚠ mixed/uncalibrated wall — folded on the Al kernel, indicative only")]
         elif a_skin is not None:
-            L += ["- Regime: geometry-aware flood wall-lining (wall ≥ ~19 g/cm², above "
+            L += [f"- Regime: geometry-aware flood wall-lining (wall ≥ ~{_job_xover(job):.0f} g/cm², above "
                   "the thin-wall crossover). Conservative/safe-erring through the "
                   "~19–30 g/cm² band. Transport codes (e.g. OLTARIS/HZETRN vs "
                   "Geant4) differ by 20–30% for the same shield; that spread is in "

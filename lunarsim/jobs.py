@@ -140,7 +140,8 @@ def kernel_only_applies(job: "Job") -> bool:
     if not (job.combined or job.composition) or (job.spe is not None and not job.combined):
         return False
     try:
-        return bool(_gcr_thinwall_applies(job.spec))
+        return bool(_gcr_thinwall_applies(
+            job.spec, orbit=bool(getattr(job.tier, "orbit", False))))
     except Exception:                     # kernel missing/unreadable: run the MC
         return False
 

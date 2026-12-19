@@ -358,7 +358,7 @@ class GuiOrbitHelpers(unittest.TestCase):
         k = g._orbit_note_text(self._job(True, NRHO_F), kernel=True)
         fl = g._orbit_note_text(self._job(True, NRHO_F), kernel=False)
         self.assertIn("no-ground", k)
-        self.assertIn("~4% low", fl)
+        self.assertIn("~4% below the kernel", fl)
         self.assertNotIn("albedo", k)
         self.assertIn("albedo", g._orbit_note_text(self._job(True, 0.337), kernel=True))
 
@@ -488,3 +488,50 @@ class RegolithTypeLabelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrbitGate(unittest.TestCase):
+    """CAL 1.0 + orbit hand-off at 50 g/cm2 (2026-12-19, user decision)."""
+
+    def _ad(self, g_cm2):
+        return _al(t_cm=g_cm2 / 2.699)
+
+    def test_cal_is_geometric(self):
+        self.assertEqual(dosimetry.OUTER_GAUGE_ANCHOR_CAL, 1.0)
+        self.assertAlmostEqual(dosimetry.OUTER_GAUGE_ANCHOR_CAL_HISTORICAL, 0.94932,
+                               places=4)
+
+    def test_crossover(self):
+        s = self._ad(30.0)
+        self.assertEqual(dosimetry.gcr_crossover_gcm2(s, orbit=True), 50.0)
+        self.assertLess(dosimetry.gcr_crossover_gcm2(s), 25.0)
+
+    def test_30_gcm2_kernel_only_in_orbit(self):
+        s = self._ad(30.0)
+        self.assertTrue(dosimetry._gcr_thinwall_applies(s, orbit=True))
+        self.assertFalse(dosimetry._gcr_thinwall_applies(s))
+
+    def test_thick_orbit_goes_to_flood(self):
+        self.assertFalse(dosimetry._gcr_thinwall_applies(self._ad(60.0), orbit=True))
+
+    def test_thin_unchanged(self):
+        s = self._ad(10.0)
+        self.assertTrue(dosimetry._gcr_thinwall_applies(s))
+        self.assertTrue(dosimetry._gcr_thinwall_applies(s, orbit=True))
+
+    def test_kernel_only_job_uses_orbit_tier(self):
+        from lunarsim import jobs
+        s = self._ad(30.0)
+        surf = jobs.Job(id="x", spec=s, tier=jobs.QUICK_LOOK, target_rel_err=0.1,
+                        max_batches=8, composition=True)
+        orb = jobs.Job(id="y", spec=s, tier=replace(jobs.QUICK_LOOK, orbit=True,
+                                                    moon_block=NRHO_F),
+                       target_rel_err=0.1, max_batches=8, composition=True)
+        self.assertFalse(jobs.kernel_only_applies(surf))
+        self.assertTrue(jobs.kernel_only_applies(orb))
+
+    def test_orbit_confidence(self):
+        lo = dosimetry.areal_density_confidence(30.0, orbit=True)
+        hi = dosimetry.areal_density_confidence(60.0, orbit=True)
+        self.assertIn("orbit", str(lo).lower())
+        self.assertIn("orbit", str(hi).lower())

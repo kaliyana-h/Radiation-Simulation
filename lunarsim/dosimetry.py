@@ -240,7 +240,15 @@ UPPER_HEMISPHERE_SR = 2.0 * math.pi   # Matthiae absolute: intensity -> 2*pi sca
 #     and the only change is that the mild/strong extrapolation envelope now widens
 #     to enclosing corners ~< 908 cm. Purely geometric -- no dose target enters.
 # See memory [[outer-fluence-gauge-fix]] and [[gcr-source-module]].
-OUTER_GAUGE_ANCHOR_CAL = 0.25620 * (1.7933e-7 / 3.9997e-8) * (800.0 / 880.0) ** 2   # = 0.94932
+#   Stage 4 (2026-12-19, USER DECISION): CAL -> 1.0. The 0.94932 above preserved a
+#     historical 3 m dome dose, not a physical calibration. The geometric gauge
+#     ray-trace gives CAL_phys 0.999 +/- 0.026 and the PC per-species measure 0.981
+#     +/- 0.031 (2026-11-05), both consistent with 1.0, i.e. no re-anchor: the gauge
+#     fluence IS the reference incident fluence. Every flood dose rises x1.0534
+#     relative to 0.94932. Chosen on the geometric derivation, not fitted to any dose target;
+#     the +/-2.6% derivation uncertainty is carried in the headline band.
+OUTER_GAUGE_ANCHOR_CAL_HISTORICAL = 0.25620 * (1.7933e-7 / 3.9997e-8) * (800.0 / 880.0) ** 2   # = 0.94932
+OUTER_GAUGE_ANCHOR_CAL = 1.0
 
 # Mean field quality factor for a GCR-dominated field behind modest shielding.
 # Literature mean Q for the deep-space/surface GCR field is ~2-6 (rises as
@@ -626,9 +634,9 @@ def _sky_open(result) -> float:
     4pi(1-f); the closed OuterShell gauge reads the same fluence per primary as
     the hemisphere gauge did (its chord set is inversion-symmetric), so the
     per-primary dose times 2(1-f) holds the per-steradian GCR intensity at the
-    surface value. CAL (0.94932) was anchored on the surface, where the gauge
-    also saw lunar albedo; that small contamination is absent in orbit -- the
-    orbit number is indicative until checked against 2x the no-floor kernel."""
+    surface value. CAL (1.0 since 2026-12-19; geometric) is the same in orbit.
+    The pooled PC check (2026-12-18, at CAL 0.949) put the orbit flood at ~0.91x
+    the no-floor kernel x 2(1-f), flat with depth, i.e. ~0.96x at CAL 1.0."""
     tier = getattr(result, "tier", None)
     if getattr(tier, "orbit", False):
         return orbit_sky_factor(getattr(tier, "moon_block", 0.0))
@@ -1588,15 +1596,33 @@ def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = Non
             "areal_gcm2": ad, "model": model, "kernel_path": kernel_path}
 
 
-def _gcr_thinwall_applies(spec) -> bool:
-    """True when the design is in the thin-wall direct-transmission regime (areal
-    density below the measured crossover), so the phantom-matched fold -- not the broad
-    flood MC -- is the valid normalisation. Above the crossover the flood path stands."""
+# Orbit hand-off (USER DECISION 2026-12-19). In orbit there is no regolith, so the
+# kernel needs no floor: it is the vacuum kernel x 2(1-f), exact for its geometry,
+# and its Al / poly anchors run to 50 g/cm2. The flood's surface-tuned normalisation
+# buys nothing there, and station walls are mostly below 50, so orbit designs stay
+# on the kernel up to its top anchor. Pooled PC orbit check (2026-12-18): flood /
+# kernel ~0.96 at CAL 1.0, flat with depth (headline_context.ORBIT_GATE_STEP).
+ORBIT_CROSSOVER_GCM2 = 50.0
+
+
+def gcr_crossover_gcm2(spec, orbit: bool = False) -> float:
+    """The kernel<->flood hand-off areal density for this design: the kernel meta
+    crossover (19 g/cm2) on the surface, ORBIT_CROSSOVER_GCM2 in orbit."""
+    if orbit:
+        return ORBIT_CROSSOVER_GCM2
     K = _load_gcr_thinwall_kernel(_gcr_calibration_material(spec))
-    return spec.areal_density_gcm2() < K["meta"]["crossover_gcm2"]
+    return float(K["meta"]["crossover_gcm2"])
 
 
-def areal_density_confidence(ad_gcm2: float) -> dict:
+def _gcr_thinwall_applies(spec, orbit: bool = False) -> bool:
+    """True when the design is in the thin-wall direct-transmission regime (areal
+    density below the crossover), so the phantom-matched fold -- not the broad
+    flood MC -- is the valid normalisation. Above the crossover the flood path stands.
+    orbit=True moves the crossover to ORBIT_CROSSOVER_GCM2."""
+    return spec.areal_density_gcm2() < gcr_crossover_gcm2(spec, orbit)
+
+
+def areal_density_confidence(ad_gcm2: float, orbit: bool = False) -> dict:
     """How much to trust the displayed GCR effective-dose headline at this wall
     areal density, from the measured OLTARIS-Al cross-check map (memory
     crossover-discontinuity). Trust is governed by where the design sits relative
@@ -1630,7 +1656,23 @@ def areal_density_confidence(ad_gcm2: float) -> dict:
 
     Returns {level, label, message} for a GUI banner. Purely advisory -- it
     changes no computed dose. Boundaries are soft engineering cut points, not
-    physics edges; treat a design near a boundary as the lower-confidence side."""
+    physics edges; treat a design near a boundary as the lower-confidence side.
+
+    orbit=True: the orbit hand-off is at ORBIT_CROSSOVER_GCM2 (50) and both engines
+    are candidate there (no external orbit benchmark beyond the Shavers RSA check),
+    so the level is MEDIUM on either side; near-50 is flagged by the near-gate flag."""
+    if orbit:
+        if ad_gcm2 < ORBIT_CROSSOVER_GCM2:
+            return {"level": "medium", "label": "orbit, thin-wall kernel",
+                    "message": ("Orbit: the no-ground thin-wall kernel is used up to "
+                                f"{ORBIT_CROSSOVER_GCM2:.0f} g/cm^2 (full sky less the "
+                                "Moon's share). It reads 0.8-0.9x the Shavers 2024 "
+                                "Geant4 benchmark for free space; the orbit flood "
+                                "reads about 0.96x the kernel at the hand-off.")}
+        return {"level": "medium", "label": "orbit, thick wall",
+                "message": ("Orbit, thick wall: the flood Monte Carlo with the full "
+                            "sky. Not yet checked against an external orbit "
+                            "benchmark at this depth; treat as indicative.")}
     if ad_gcm2 >= 40.0:
         return {"level": "high", "label": "thick-wall regime (most reliable)",
                 "message": ("Wall areal density is in the thick regime, where the "
@@ -1651,8 +1693,8 @@ def areal_density_confidence(ad_gcm2: float) -> dict:
                         "between the thin-wall and thick-wall dose engines -- "
                         "the least-certain band. Near the hand-off the thin-wall "
                         "engine (ground albedo included) reads ~0.95x OLTARIS and "
-                        "the thick-wall engine ~0.9-1.0x, so the number steps up "
-                        "only ~4% across the hand-off. Treat as indicative; a "
+                        "the thick-wall engine ~0.95-1.05x, so the number steps up "
+                        "about 9% across the hand-off. Treat as indicative; a "
                         "clearly thicker or thinner wall gives a firmer number.")}
 
 
@@ -1715,7 +1757,7 @@ def gcr_floor_lift(spec) -> Optional[str]:
     return None
 
 
-def _gcr_thinwall_calibrated(spec) -> bool:
+def _gcr_thinwall_calibrated(spec, orbit: bool = False) -> bool:
     """True when the thin-wall fold sits squarely on its calibration: in-regime AND the
     wall is dominated by the material the loaded kernel was transported through
     (aluminium; or polyethylene / the suit laminate only when their own kernel is the
@@ -1724,7 +1766,7 @@ def _gcr_thinwall_calibrated(spec) -> bool:
     _spe_kernel_calibrated on the shielding side."""
     material = _gcr_fold_material(spec)
     lo, hi = _gcr_kernel_grid(material)
-    return (_gcr_thinwall_applies(spec)
+    return (_gcr_thinwall_applies(spec, orbit)
             and lo <= spec.areal_density_gcm2() <= hi        # no end-anchor clamp
             and _calibration_areal_fraction(spec, material) >= GCR_MATERIAL_MIN_FRACTION)
 

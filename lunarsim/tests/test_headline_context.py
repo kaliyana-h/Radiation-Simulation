@@ -126,13 +126,28 @@ class TestSystematicBand(unittest.TestCase):
         self.assertAlmostEqual(gk["hi"], GATE_STEP, places=4)   # kernel reads low
         self.assertAlmostEqual(gf["lo"], 1 / GATE_STEP, places=4)  # flood reads high
 
+    def test_orbit_gate_term_at_50(self):
+        from lunarsim.headline_context import ORBIT_CROSSOVER_GCM2, ORBIT_GATE_STEP
+        self.assertNotIn("gate", [t["key"] for t in
+                                  systematic_band(19.0, "kernel", ORBIT_CROSSOVER_GCM2)["terms"]])
+        gk = next(t for t in systematic_band(50.0 - 1e-6, "kernel", ORBIT_CROSSOVER_GCM2)["terms"]
+                  if t["key"] == "gate")
+        gf = next(t for t in systematic_band(50.0, "flood", ORBIT_CROSSOVER_GCM2)["terms"]
+                  if t["key"] == "gate")
+        # orbit kernel reads slightly HIGH of the flood: kernel band reaches down
+        self.assertAlmostEqual(gk["lo"], ORBIT_GATE_STEP, places=4)
+        self.assertEqual(gk["hi"], 1.0)
+        self.assertAlmostEqual(gf["hi"], 1 / ORBIT_GATE_STEP, places=4)
+        self.assertEqual(gf["lo"], 1.0)
+        self.assertIn("orbit", gk["label"])
+
     def test_excluded_terms_do_not_widen(self):
         b = systematic_band(54.0, "flood")
         for key in ("q_model", "delta_ray", "physics_list"):
             self.assertFalse(next(t for t in b["terms"] if t["key"] == key)["in_band"])
-        sym = (0.15 ** 2 + 0.25 ** 2) ** 0.5
+        sym = (0.15 ** 2 + 0.25 ** 2 + 0.026 ** 2) ** 0.5   # CAL now symmetric
         ceil = next(t for t in b["terms"] if t["key"] == "ceiling")["hi"]
-        self.assertAlmostEqual(b["hi"], (1 + sym) * ceil * 0.999 / 0.94932, places=9)
+        self.assertAlmostEqual(b["hi"], (1 + sym) * ceil, places=9)
         self.assertAlmostEqual(b["lo"], 1 / (1 + sym), places=9)
 
     def test_cal_term_flood_only(self):
@@ -140,8 +155,10 @@ class TestSystematicBand(unittest.TestCase):
             return next((t for t in systematic_band(g, eng)["terms"]
                          if t["key"] == "cal"), None)
         c = cal(54.0, "flood")
-        self.assertAlmostEqual(c["hi"], 0.999 / 0.94932, places=12)   # ~+5.2%
-        self.assertEqual(c["lo"], 1.0)                 # one-sided: flood reads low
+        # CAL = 1.0 since 2026-12-19: the geometric derivation's own +/-2.6%
+        self.assertAlmostEqual(c["hi"], 1.026, places=12)
+        self.assertAlmostEqual(c["lo"], 1 / 1.026, places=12)
+        self.assertEqual(c["kind"], "sym")
         self.assertTrue(c["in_band"])
         self.assertIsNone(cal(5.0, "kernel"))          # kernel uses free-field flux
 

@@ -179,6 +179,32 @@ def ratio(a: float, ea: float, b: float, eb: float) -> tuple[float, float]:
     return r, r * math.hypot(ea, eb)
 
 
+def _mean_sem(xs: list[float]) -> tuple[float, float]:
+    """Unweighted mean and its standard error (NaN SEM for n < 2)."""
+    n = len(xs)
+    mu = sum(xs) / n
+    if n < 2:
+        return mu, float("nan")
+    return mu, math.sqrt(sum((x - mu) ** 2 for x in xs) / (n - 1) / n)
+
+
+def robust_ratios(alt: list[float], ref: list[float]) -> dict:
+    """Weight-free alt/ref ratios over paired seeds.
+
+    The error-weighted ratio above is biased when the error is a fixed FRACTION of
+    the value (phantom E): a low draw gets a small absolute error and dominates the
+    weighted mean. (2026-12-19: QGSP phantom E read 0.72 weighted vs 0.86 plain.)
+    plain  = mean(alt) / mean(ref), error from the two SEMs.
+    paired = mean over seeds of alt_i / ref_i, error = SEM of those ratios.
+    """
+    ma, ea = _mean_sem(alt)
+    mr, er = _mean_sem(ref)
+    q = ma / mr
+    eq = q * math.hypot(ea / ma, er / mr)
+    pq, epq = _mean_sem([a / b for a, b in zip(alt, ref)])
+    return {"plain": q, "plain_err": eq, "paired": pq, "paired_err": epq}
+
+
 # ---------------------------------------------------------------- CSV
 def load(path: Path) -> dict:
     """(design, physics) -> list of normalised rows (last row per seed offset/rounds/tier)."""
@@ -291,7 +317,8 @@ def report(path: Path) -> dict:
     print("\n2. PHYSICS LIST vs FTFP_BERT_HP, paired on common seed offsets "
           "(raw error | error x Birge factor of the FTFP seed scatter)")
     print(f"   {'design':6} {'physics':9} {'quantity':10} {'n':>2} {'ratio':>7} "
-          f"{'+-raw':>6} {'z raw':>6} {'+-infl':>7} {'z infl':>7}")
+          f"{'+-raw':>6} {'z raw':>6} {'+-infl':>7} {'z infl':>7} | "
+          f"{'plain':>6} {'+-':>6} {'paired':>7} {'+-':>6}")
     for (d, ph), rows in sorted(groups.items()):
         if ph == REFERENCE or (d, REFERENCE) not in groups:
             continue
@@ -311,8 +338,16 @@ def report(path: Path) -> dict:
             _, eqi = ratio(sa["mean"], sa["rel_pooled"] * max(b, sa["birge"]),
                            sf["mean"], sf["rel_pooled"] * b)
             res[(d, ph, lab, "ratio")] = (q, eq, eqi)
+            rb = robust_ratios([r[val] for r in alt], [r[val] for r in ref])
+            res[(d, ph, lab, "robust")] = rb
+            fmt = lambda x, w: f"{x:{w}.3f}" if math.isfinite(x) else f"{'-':>{w}}"
             print(f"   {d:6} {ph:9} {lab:10} {len(common):2d} {q:7.3f} {eq:6.3f} "
-                  f"{(q - 1) / eq:6.1f} {eqi:7.3f} {(q - 1) / eqi:7.1f}")
+                  f"{(q - 1) / eq:6.1f} {eqi:7.3f} {(q - 1) / eqi:7.1f} | "
+                  f"{fmt(rb['plain'], 6)} {fmt(rb['plain_err'], 6)} "
+                  f"{fmt(rb['paired'], 7)} {fmt(rb['paired_err'], 6)}")
+    print("   plain = ratio of unweighted means; paired = mean of per-seed ratios. Prefer "
+          "these for noisy (~10%+) quantities: the error-weighted ratio favours low draws "
+          "when the error scales with the value.")
     print("\nCANDIDATE / diagnostic: production list stays FTFP_BERT_HP; CAL, kernels and "
           "flood untouched. Thin designs (al19) are below the flood's clean regime; "
           "read al54 first.")

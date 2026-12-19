@@ -2,7 +2,7 @@
 in one stamped table.
 
 Changes no physics: it only calls the production run / fold paths and compares
-the numbers with POST-HOC references (never fit targets; CAL stays 0.94932).
+the numbers with POST-HOC references (never fit targets; CAL = 1.0, the geometric value, since 2026-12-19; was 0.94932).
 
 Benchmarks (step = one resumable unit, one JSON each under the output dir)
 -------------------------------------------------------------------------
