@@ -151,6 +151,9 @@ MATERIALS = {
     # most hydrogen-rich, so the least-defensible case for the aluminium fallback.
     # G4_POLYETHYLENE is a Geant4 builtin (defn=None), rho=0.94 g/cm^3.
     "polyethylene": {"topas": "G4_POLYETHYLENE", "density": 0.94, "defn": None},
+    # Water (storm-shelter / consumables wall). G4_WATER builtin, rho=1.00 g/cm^3;
+    # hydrogen mass fraction 11.2% vs CH2 14.4%, so it should sit between Al and poly.
+    "water": {"topas": "G4_WATER", "density": 1.00, "defn": None},
     # EVA laminate, outboard layer of the two-layer suit. Using EVASuit alone as
     # the wall material for the EVA kernel (the thicker, dose-dominant layer);
     # LCVG is a thin skin-side liner folded in via areal density.

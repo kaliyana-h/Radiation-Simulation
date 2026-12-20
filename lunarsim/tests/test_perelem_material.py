@@ -213,3 +213,21 @@ class Harness(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WaterDispatchGate(unittest.TestCase):
+    """Water is wired into the tables but file-gated: no file -> aluminium fold."""
+
+    def test_water_absent_folds_on_aluminium(self):
+        self.assertIn("water", dosimetry._GCR_THINWALL_KERNEL_PERELEM_MATERIAL)
+        self.assertIn("water", dosimetry._SPE_DEPTH_KERNEL_MATERIAL)
+        spec = HabitatSpec(name="w", shape="dome", inner_radius_cm=750.0,
+                           walls=[WallLayer("water", 10.0)])
+        absent = dict(dosimetry._GCR_THINWALL_KERNEL_PERELEM_MATERIAL,
+                      water=Path("/nonexistent/water.json"))
+        with mock.patch.object(dosimetry, "_GCR_THINWALL_KERNEL_PERELEM_MATERIAL", absent), \
+                mock.patch.dict(dosimetry._SPE_DEPTH_KERNEL_MATERIAL,
+                                {"water": Path("/nonexistent/spe_water.json")}), \
+                dosimetry.use_model(_pe_model()):
+            self.assertEqual(dosimetry._gcr_fold_material(spec), "aluminium")
+            self.assertEqual(dosimetry._spe_kernel_material(spec), "aluminium")

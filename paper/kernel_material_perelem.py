@@ -63,9 +63,19 @@ TAIL_COMPOSITION = "perelement_tail"
 SKIN_MODE = "phantom"
 WALL_GEOMETRY = "shell"
 DATA = REPO_ROOT / "lunarsim" / "data"
-AL_KERNEL = DATA / "gcr_thinwall_kernel_perelem.json"
+# The material runs here are VACUUM (no regolith floor), so they are compared with,
+# and take their bare 0 g/cm2 point from, the Al kernel WITHOUT the floor lift. Since
+# the 2026-12-14 floor promotion the shipped Al file is lifted; the vacuum copy is
+# kept as *_prefloor.json (the shipped name is only a fallback for old checkouts).
+AL_SHIPPED = DATA / "gcr_thinwall_kernel_perelem.json"
+AL_PREFLOOR = DATA / "gcr_thinwall_kernel_perelem_prefloor.json"
+AL_KERNEL = AL_PREFLOOR if AL_PREFLOOR.exists() else AL_SHIPPED
 DEST = {"polyethylene": DATA / "gcr_thinwall_kernel_perelem_poly.json",
-        "evasuit": DATA / "gcr_thinwall_kernel_perelem_eva.json"}
+        "evasuit": DATA / "gcr_thinwall_kernel_perelem_eva.json",
+        # Water has no kernel yet: merge writes the VACUUM candidate, the floor probe
+        # (kernel_floor_probe.py --material water) lifts it, and only that lifted
+        # kernel is promoted to this name.
+        "water": DATA / "gcr_thinwall_kernel_perelem_water.json"}
 # merge writes a CANDIDATE (not picked up by dosimetry); promotion = rename to DEST.
 CAND = {m: d.with_name(d.stem + "_candidate.json") for m, d in DEST.items()}
 # Legacy 5-ion material kernels: their material/Al ratios are printed next to the new
@@ -105,12 +115,37 @@ ANCHORS = {
                      Anchor(50.0, 92.0, 16, 8)),   # R_out 68.2 cm, fill 0.74
     "evasuit": (Anchor(0.5, 22.0, 4, 4),           # R_out 17.0 cm, fill 0.77
                 Anchor(1.0, 22.0, 4, 4)),          # R_out 19.0 cm, fill 0.86
+    # Water: same grid as Al (incl. the 20 anchor that pins the 10->19 interpolation).
+    "water": (Anchor(2.025, 22.0, 4, 4),           # R_out 17.0 cm, fill 0.77
+              Anchor(10.0, 35.0, 4, 4),            # R_out 25.0 cm, fill 0.71
+              Anchor(20.0, 48.0, 4, 4),            # R_out 35.0 cm, fill 0.73
+              Anchor(50.0, 88.0, 16, 8)),          # R_out 65.0 cm, fill 0.74
+}
+# Anchors that were added to a material AFTER its kernel shipped. They are built on
+# their own (emit/merge --walls) and spliced into the existing kernel (merge --into),
+# so the finished anchors are not re-run.
+ANCHORS_ADDED = {
+    # Poly had no 20 anchor: E@19 interpolated a lifted 10 and an unlifted 50 (as Al
+    # did before its 20 anchor, which moved Al E@19 by -4.6%).
+    "polyethylene": (Anchor(20.0, 50.0, 4, 4),)    # R_out 36.3 cm, fill 0.73
 }
 
 
-def anchors_for(material: str, seeds50: int | None = None) -> tuple:
+def anchors_for(material: str, seeds50: int | None = None,
+                walls: tuple | None = None) -> tuple:
+    """The material's anchors (plus any added ones), optionally only `walls`."""
+    pool = ANCHORS[material] + ANCHORS_ADDED.get(material, ())
+    if walls is None:
+        pool = ANCHORS[material]
+    else:
+        want = {float(w) for w in walls}
+        pool = tuple(a for a in pool if a.wall_gcm2 in want)
+        missing = want - {a.wall_gcm2 for a in pool}
+        if missing:
+            raise SystemExit(f"{material}: no anchor at {sorted(missing)} g/cm2 "
+                             f"(have {sorted(a.wall_gcm2 for a in ANCHORS[material] + ANCHORS_ADDED.get(material, ()))})")
     out = []
-    for a in ANCHORS[material]:
+    for a in pool:
         if seeds50 is not None and a.wall_gcm2 == 50.0:
             a = dataclasses.replace(a, seeds_base=int(seeds50))
         out.append(a)
@@ -140,12 +175,12 @@ def _nodes(composition: str) -> int:
 # --------------------------------------------------------------------------
 # PLAN
 # --------------------------------------------------------------------------
-def plan(material: str, seeds50: int | None = None) -> dict:
+def plan(material: str, seeds50: int | None = None, walls: tuple | None = None) -> dict:
     """Run counts and history-weighted cost. One cost unit = one production run
     (4 histories/beam). The reference is the shipped Al 50 anchor batch at 45 cm
     (36 x 62 base + 8 x 20 tail runs at 17 histories)."""
     rows, runs, cost = [], 0, 0.0
-    for a in anchors_for(material, seeds50):
+    for a in anchors_for(material, seeds50, walls):
         for part, comp, seeds in _parts(a):
             n = _nodes(comp) * seeds
             c = n * a.histories / config.HISTORIES
@@ -159,8 +194,9 @@ def plan(material: str, seeds50: int | None = None) -> dict:
             "al50_cost": al50}
 
 
-def print_plan(material: str, seeds50: int | None = None) -> dict:
-    p = plan(material, seeds50)
+def print_plan(material: str, seeds50: int | None = None,
+               walls: tuple | None = None) -> dict:
+    p = plan(material, seeds50, walls)
     print(f"== {material} (rho {config.MATERIALS[material]['density']:g} g/cm3)")
     print("   wall  part  seeds  runs  spot_cm  hist  R_out/spot  cost(prod-run units)")
     for r in p["rows"]:
@@ -170,15 +206,16 @@ def print_plan(material: str, seeds50: int | None = None) -> dict:
     print(f"   total {p['runs']} runs, {p['cost']:.0f} cost units = "
           f"{p['cost'] / p['al50_cost']:.2f}x the Al 45 cm 50-anchor batch "
           f"({p['al50_cost']:.0f} units)")
-    print("   bare 0 g/cm2 anchor: copied from the Al per-element kernel (no wall)")
+    print(f"   bare 0 g/cm2 anchor: copied from {AL_KERNEL.name} (no wall)")
     return p
 
 
 # --------------------------------------------------------------------------
 # EMIT
 # --------------------------------------------------------------------------
-def emit(material: str, out: Path, seeds50: int | None = None, threads: int = 1) -> int:
-    anchors = anchors_for(material, seeds50)
+def emit(material: str, out: Path, seeds50: int | None = None, threads: int = 1,
+         walls: tuple | None = None) -> int:
+    anchors = anchors_for(material, seeds50, walls)
     for a in anchors:
         if fill(material, a) > MAX_FILL:
             raise SystemExit(f"{material} {a.wall_gcm2:g} g/cm2: R_out "
@@ -336,7 +373,7 @@ def assemble(al: dict, material: str, built: dict, anchors: tuple) -> dict:
          "phi_ff_cm2": a.phi_ff(), "outer_radius_cm": outer_radius_cm(material, a.wall_gcm2),
          "seeds_base_nodes": a.seeds_base, "seeds_tail_nodes": a.seeds_tail}
         for a in anchors]
-    meta["bare_anchor"] = ("0 g/cm2 point copied from gcr_thinwall_kernel_perelem.json "
+    meta["bare_anchor"] = (f"0 g/cm2 point copied from {AL_KERNEL.name} "
                            "(no wall: identical TOPAS input).")
     meta["tail_extension"] = dict(meta.get("tail_extension", {}),
                                   seeds=sorted({a.seeds_tail for a in anchors}),
@@ -353,11 +390,44 @@ def assemble(al: dict, material: str, built: dict, anchors: tuple) -> dict:
     return K
 
 
+def splice(base: dict, new: dict, anchors: tuple) -> dict:
+    """`base` (an existing material kernel) with the anchors in `new` added or
+    replaced. Every other point and the base metadata are kept as they are."""
+    walls = {a.wall_gcm2 for a in anchors}
+    if base["meta"].get("cal_material") != new["meta"]["cal_material"]:
+        raise SystemExit(f"--into kernel is {base['meta'].get('cal_material')}, "
+                         f"not {new['meta']['cal_material']}")
+    if base["meta"].get("floor_lift"):
+        raise SystemExit("--into kernel is floor-lifted; splice into the vacuum "
+                         "(*_prefloor.json) kernel, then re-run the floor probe")
+    K = copy.deepcopy(base)
+    K["points"] = sorted([p for p in base["points"] if p["wall_gcm2"] not in walls]
+                         + [p for p in new["points"] if p["wall_gcm2"] in walls],
+                         key=lambda p: p["wall_gcm2"])
+    meta = K["meta"]
+    meta["areal_grid_gcm2"] = [p["wall_gcm2"] for p in K["points"]]
+    ill = [r for r in meta.get("anchor_illumination", []) if r["wall_gcm2"] not in walls]
+    ill += [r for r in new["meta"]["anchor_illumination"] if r["wall_gcm2"] in walls]
+    meta["anchor_illumination"] = sorted(ill, key=lambda r: r["wall_gcm2"])
+    meta["spliced_anchors"] = sorted(walls)
+    meta["spliced_provenance"] = new["meta"]["provenance"]
+    return K
+
+
 def merge(material: str, out: Path, seeds50: int | None = None,
-          dest: Path | None = None) -> dict:
-    anchors = anchors_for(material, seeds50)
+          dest: Path | None = None, walls: tuple | None = None,
+          into: Path | None = None) -> dict:
+    anchors = anchors_for(material, seeds50, walls)
     built = {a.wall_gcm2: build_point(out, material, a) for a in anchors}
     K = assemble(json.loads(AL_KERNEL.read_text()), material, built, anchors)
+    if into is not None:
+        K = splice(json.loads(Path(into).read_text()), K, anchors)
+        dest = dest or Path(into).with_name(
+            Path(into).stem + "_anchor" + "_".join(f"{w:g}" for w in sorted(
+                a.wall_gcm2 for a in anchors)) + "_candidate.json")
+    elif walls is not None:
+        raise SystemExit("--walls builds only some anchors; give --into KERNEL to "
+                         "splice them into an existing kernel")
     dest = dest or CAND[material]
     dest.write_text(json.dumps(K, indent=2))
     print(f"{material} per-element candidate -> {dest}")
@@ -447,6 +517,11 @@ def checks(K: dict, Al: dict, rows: list, material: str) -> list:
                     all(rb["E_ratio"] <= ra["E_ratio"] * (1 + 2 * math.hypot(
                         ra["E_rel_sem"], rb["E_rel_sem"])) for ra, rb in zip(walled, walled[1:])),
                     " -> ".join(f"{x:.3f}" for x in ratios)))
+    elif material == "water":
+        # 11% H by mass (CH2 14%): at or below Al, and no better than poly would be.
+        out.append(("water E <= Al (+2 sigma) at every anchor",
+                    all(r["E_ratio"] <= 1 + 2 * r["E_rel_sem"] for r in walled),
+                    ", ".join(f"{r['E_ratio']:.3f}" for r in walled)))
     else:
         # The EVA grid is thin (<= 1 g/cm2): the suit should sit close to Al per g/cm2.
         out.append(("EVA E within 10% of Al at <= 1 g/cm2",
@@ -460,8 +535,9 @@ def validate(material: str, path: Path | None = None) -> int:
     K = json.loads(path.read_text())
     Al = json.loads(AL_KERNEL.read_text())
     legacy = legacy_al = None
-    if LEGACY[material].exists() and LEGACY_AL.exists():
-        legacy = json.loads(LEGACY[material].read_text())
+    leg = LEGACY.get(material)
+    if leg is not None and leg.exists() and LEGACY_AL.exists():
+        legacy = json.loads(leg.read_text())
         legacy_al = json.loads(LEGACY_AL.read_text())
     rows = compare(K, Al, legacy, legacy_al)
     print(f"{material} per-element candidate {path.name} vs {AL_KERNEL.name} "
@@ -479,9 +555,14 @@ def validate(material: str, path: Path | None = None) -> int:
     res = checks(K, Al, rows, material)
     for name, ok, detail in res:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}  [{detail}]")
-    print(f"\nto ship (user's call): mv {path.relative_to(REPO_ROOT)} "
-          f"{DEST[material].relative_to(REPO_ROOT)} and restart the GUI "
-          f"(dosimetry loads only the un-suffixed name; delete it to fall back to Al).")
+    if material == "water" or "anchor" in path.stem:
+        print("\nthis is a VACUUM kernel: next is the floor probe "
+              f"(kernel_floor_probe.py ... --material {material}); only its lifted "
+              "output is promoted (user's call).")
+    else:
+        print(f"\nto ship (user's call): mv {path.relative_to(REPO_ROOT)} "
+              f"{DEST[material].relative_to(REPO_ROOT)} and restart the GUI "
+              f"(dosimetry loads only the un-suffixed name; delete it to fall back to Al).")
     return 0 if all(ok for _n, ok, _d in res) else 1
 
 
@@ -493,29 +574,37 @@ def main(argv=None) -> int:
     pp = sub.add_parser("plan")
     pp.add_argument("--material", choices=mats)
     pp.add_argument("--seeds50", type=int)
+    pp.add_argument("--walls", type=float, nargs="+")
     pe = sub.add_parser("emit")
     pe.add_argument("--material", choices=mats, required=True)
     pe.add_argument("--out", type=Path, required=True)
     pe.add_argument("--seeds50", type=int)
     pe.add_argument("--threads", type=int, default=1)
+    pe.add_argument("--walls", type=float, nargs="+",
+                    help="only these anchors (e.g. an added one)")
     pm = sub.add_parser("merge")
     pm.add_argument("--material", choices=mats, required=True)
     pm.add_argument("--out", type=Path, required=True)
     pm.add_argument("--seeds50", type=int)
     pm.add_argument("--dest", type=Path)
+    pm.add_argument("--walls", type=float, nargs="+")
+    pm.add_argument("--into", type=Path,
+                    help="splice the --walls anchors into this (vacuum) kernel")
     pv = sub.add_parser("validate")
     pv.add_argument("--material", choices=mats, required=True)
     pv.add_argument("--kernel", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "plan":
         for m in ([a.material] if a.material else mats):
-            print_plan(m, a.seeds50)
+            print_plan(m, a.seeds50, tuple(a.walls) if a.walls else None)
         return 0
     if a.cmd == "emit":
-        emit(a.material, a.out, a.seeds50, a.threads)
+        emit(a.material, a.out, a.seeds50, a.threads,
+             tuple(a.walls) if a.walls else None)
         return 0
     if a.cmd == "merge":
-        merge(a.material, a.out, a.seeds50, a.dest)
+        merge(a.material, a.out, a.seeds50, a.dest,
+              tuple(a.walls) if a.walls else None, a.into)
         return 0
     return validate(a.material, a.kernel)
 

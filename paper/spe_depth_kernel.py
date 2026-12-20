@@ -137,6 +137,13 @@ MATERIAL_SETUP = {
                      "extend_depths": [100.0, 150.0, 200.0],
                      "dest": DATA / "spe_proton_kernel_depth_poly_candidate.json",
                      "shipped": DATA / "spe_proton_kernel_depth_poly.json"},
+    # Water (2026-12-20): storm-shelter / water-wall designs fold on Al today. Poly's
+    # grid with 0.5 and 1 in the base batch (no separate adddepths step); 100-200 are
+    # extend_depths (larger stand-off), run later only if thick water walls matter.
+    "water": {"depths": [0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 75.0],
+              "extend_depths": [100.0, 150.0, 200.0],
+              "dest": DATA / "spe_proton_kernel_depth_water_candidate.json",
+              "shipped": DATA / "spe_proton_kernel_depth_water.json"},
     "evasuit": {"depths": [0.0, 0.25, 0.5, 1.0, 2.0],
                 "dest": DATA / "spe_proton_kernel_depth_eva_candidate.json",
                 "shipped": DATA / "spe_proton_kernel_depth_eva.json"},

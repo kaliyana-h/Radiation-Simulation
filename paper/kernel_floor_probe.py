@@ -336,14 +336,21 @@ def _write_pilot(out: Path, spot: float, depth: float) -> None:
 
 
 def emit(out: Path, anchors=None, spots=None, seeds: int = SEEDS,
-         floor_cm: float = FLOOR_CM, exp: float = HIST_EXP, threads: int = 1,
-         material: str = "aluminium") -> dict:
+         floor_cm: float | None = None, exp: float = HIST_EXP, threads: int = 1,
+         material: str = "aluminium", baseline: Path | None = None) -> dict:
+    """baseline overrides the profile's no-floor kernel (e.g. a vacuum kernel with a
+    new anchor spliced in); it is recorded in probe.json and build/check use it."""
     use_material(material)
     prof = PROFILES[material]
+    base = Path(baseline) if baseline is not None else Path(prof["baseline"])
+    if not base.exists():
+        raise SystemExit(f"baseline kernel {base} not found")
+    if floor_cm is None:
+        floor_cm = float(prof.get("floor_cm", FLOOR_CM))
     anchors = [float(a) for a in (anchors if anchors is not None else prof["anchors"])]
-    missing = [a for a in anchors if a not in _kernel_anchors(prof["baseline"])]
+    missing = [a for a in anchors if a not in _kernel_anchors(base)]
     if missing:
-        raise SystemExit(f"anchors {missing} are not points of {prof['baseline'].name}")
+        raise SystemExit(f"anchors {missing} are not points of {base.name}")
     spots = sorted(float(s) for s in (spots if spots is not None else prof["spots"]))
     for depth in anchors:
         if shell_r_out_cm(depth) >= min(spots):
@@ -368,7 +375,7 @@ def emit(out: Path, anchors=None, spots=None, seeds: int = SEEDS,
     top.chmod(0o755)
     (out / "probe.json").write_text(json.dumps(
         {"material": material, "anchors": list(anchors), "spots": spots, "seeds": seeds,
-         "floor_cm": floor_cm,
+         "floor_cm": floor_cm, "baseline": str(base),
          "hist_exp": exp, "species": list(SPECIES), "arms": order}, indent=2))
     _write_pilot(out, spots[-1], 2.025 if 2.025 in anchors else anchors[0])
     print(f"kernel floor probe -> {out}")
@@ -871,19 +878,18 @@ def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
     use_material(probe.get("material", "aluminium"))
     prof = PROFILES[MATERIAL]
     dest = Path(dest or prof["candidate"])
-    baseline = Path(baseline or prof["baseline"])
+    baseline = Path(baseline or probe.get("baseline") or prof["baseline"])
     shipped = Path(shipped or prof["shipped"])
     if spot not in res["floor"] or spot not in res["nofloor"]:
         raise SystemExit(f"spot {spot:g} cm: floor and no-floor arms not both complete "
                          f"({', '.join(res['incomplete']) or 'not in probe'})")
     K = json.loads(baseline.read_text())
-    S = json.loads(shipped.read_text())
     stats: dict = {}
     C = lifted_kernel(K, res["floor"][spot], res["nofloor"][spot], heavies, rel_max, stats)
     lifted = sorted(float(a) for a in res["floor"][spot])
     untouched = sorted(float(p["wall_gcm2"]) for p in K["points"]
                        if float(p["wall_gcm2"]) not in res["floor"][spot])
-    sp = {float(p["wall_gcm2"]): p for p in S["points"]}
+    sp = _untouched_source(K, shipped)
     for p in C["points"]:
         w = float(p["wall_gcm2"])
         if w in untouched:
@@ -894,7 +900,9 @@ def build(out: Path, spot: float = BUILD_SPOT, heavies: bool = True,
         "status": "CANDIDATE",
         "material": MATERIAL,
         "baseline": baseline.name,
-        "untouched_from": shipped.name,
+        "untouched_from": (shipped.name if shipped.exists() else
+                           f"{baseline.name} (bare 0 from {SHIPPED.name}); no "
+                           f"{shipped.name} yet"),
         "source": "paper/kernel_floor_probe.py build",
         "probe_dir": str(out), "spot_cm": spot, "floor_top_below_centre_cm": probe["floor_cm"],
         "regolith": "mare 3-layer (lunar_environment.txt profile)",
@@ -949,8 +957,12 @@ def check(cand: Path | None = None, shipped: Path | None = None,
     fl = C["meta"].get("floor_lift", {})
     mat = fl.get("material", "aluminium")
     prof = PROFILES[mat]
-    K = json.loads(Path(baseline or prof["baseline"]).read_text())
-    S = json.loads(Path(shipped or prof["shipped"]).read_text())
+    if baseline is None:
+        baseline = (Path(prof["baseline"]).with_name(fl["baseline"])
+                    if fl.get("baseline") else Path(prof["baseline"]))
+    K = json.loads(Path(baseline).read_text())
+    shipped = Path(shipped or prof["shipped"])
+    S = json.loads(shipped.read_text()) if shipped.exists() else None
     lifted = [float(a) for a in fl.get("anchors_lifted_gcm2", [])]
     top = max(float(p["wall_gcm2"]) for p in K["points"])
     depths = sorted(set(lifted) | ({19.0} if top >= 19.0 else set()))
@@ -968,22 +980,26 @@ def check(cand: Path | None = None, shipped: Path | None = None,
                   f"{y['Qskin'] / x['Qskin']:6.3f} {y['E_H'] / x['E_H']:6.3f} "
                   f"{y['E_He'] / x['E_He']:6.3f}")
     bad = []
-    pk = {float(p["wall_gcm2"]): p for p in S["points"]}
+    pk = _untouched_source(K, shipped)
     for p in C["points"]:
         w = float(p["wall_gcm2"])
         if w not in lifted and p["species"] != pk[w]["species"]:
             bad.append(w)
-    print("\nuntouched anchors identical to shipped: " +
+    print(f"\nuntouched anchors identical to {'shipped' if S else 'baseline (bare from Al)'}: " +
           ("yes" if not bad else f"NO, changed at {bad}"))
-    if mat == "aluminium" and 19.0 in depths:
+    if mat == "aluminium" and 19.0 in depths and S is not None:
         g = float(getattr(HC, "GATE_STEP", float("nan")))
         s19 = fold(S, [19.0], 400.0)[19.0]["E"]
         b19 = out[400.0][1][19.0]["E"]
         print(f"E@19 (phi 400): shipped {s19:.1f} -> candidate {b19:.1f}; "
               f"GATE_STEP {g:.3f} -> {g * s19 / b19:.3f} if promoted "
               "(same flood numerator)")
-    if mat != "aluminium":
-        print(f"\nmeasured ({mat}) vs transferred (Al) floor lift, E / no-floor E")
+    if mat != "aluminium" and S is None:
+        print(f"\nno {shipped.name} yet: nothing to compare the measured lift against "
+              "(first kernel for this material).")
+    elif mat != "aluminium":
+        print(f"\nmeasured ({mat}) vs shipped floor lift, E / no-floor E "
+              "(transf. = the lift the GUI carries now)")
         print(f"{'g/cm2':>6} {'phi':>5} {'measured':>9} {'+-':>6} {'transf.':>8} "
               f"{'meas/tr':>8}")
         for phi in (400.0, 1100.0):
@@ -993,7 +1009,7 @@ def check(cand: Path | None = None, shipped: Path | None = None,
                 print(f"{ad:6g} {phi:5g} {b[ad]['E'] / a[ad]['E']:9.3f} "
                       f"{b[ad]['sem'] / a[ad]['E']:6.3f} {t[ad]['E'] / a[ad]['E']:8.3f} "
                       f"{b[ad]['E'] / t[ad]['E']:8.3f}")
-        if mat == "polyethylene":
+        if mat == "polyethylene" and 20.0 not in _kernel_anchors_of(K):
             print("  note: poly E@19 interpolates lifted 10 and unlifted 50 g/cm2 (no 20 "
                   "anchor), as Al did before its 20 anchor.")
     print("CANDIDATE: shipped kernel, CAL and flood untouched; promotion is the user's call.")
@@ -1034,11 +1050,42 @@ PROFILES = {
         "baseline": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva_prefloor.json"),
         "shipped": TRANSFER_TARGETS["evasuit"],
         "candidate": SHIPPED.with_name("gcr_thinwall_kernel_perelem_eva_floor_candidate.json")},
+    # Water (2026-12-20): no shipped kernel yet. The baseline is the VACUUM merge output
+    # of kernel_material_perelem.py; promotion installs it as _water_prefloor.json.
+    # The 20 g/cm2 water shell reaches R_out 35 cm, so the floor sits at 45 cm (vs 30):
+    # a cosine ground disc of the 180 cm lit radius gives 0.953 vs 0.973 of an infinite
+    # floor, i.e. ~0.3% on a ~+12% lift.
+    "water": {
+        "anchors": (2.025, 10.0, 20.0), "spots": (180.0,), "floor_cm": 45.0,
+        "baseline": SHIPPED.with_name("gcr_thinwall_kernel_perelem_water_candidate.json"),
+        "shipped": SHIPPED.with_name("gcr_thinwall_kernel_perelem_water.json"),
+        "candidate": SHIPPED.with_name("gcr_thinwall_kernel_perelem_water_floor_candidate.json")},
 }
+POLY20_BASELINE = SHIPPED.with_name(
+    "gcr_thinwall_kernel_perelem_poly_prefloor_anchor20_candidate.json")
 
 
 def _kernel_anchors(path: Path) -> list:
-    return [float(p["wall_gcm2"]) for p in json.loads(Path(path).read_text())["points"]]
+    return _kernel_anchors_of(json.loads(Path(path).read_text()))
+
+
+def _kernel_anchors_of(k: dict) -> list:
+    return [float(p["wall_gcm2"]) for p in k["points"]]
+
+
+def _untouched_source(baseline: dict, shipped: Path) -> dict:
+    """{wall: point} the anchors a probe did not lift are copied from: the material's
+    shipped kernel, or, for a material with no shipped kernel yet (water), the vacuum
+    baseline with its bare 0 point taken from the shipped (floor-lifted) Al kernel:
+    with no wall the lift is exactly Al's."""
+    shipped = Path(shipped)
+    if shipped.exists():
+        return {float(p["wall_gcm2"]): p for p in json.loads(shipped.read_text())["points"]}
+    out = {float(p["wall_gcm2"]): p for p in baseline["points"]}
+    if 0.0 in out:
+        al = {float(p["wall_gcm2"]): p for p in json.loads(SHIPPED.read_text())["points"]}
+        out[0.0] = al[0.0]
+    return out
 
 
 def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
@@ -1049,8 +1096,10 @@ def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
     the vacuum kernel already sits at <stem>_prefloor.json (the orbit fold needs it),
     so the backup goes to <stem>_transferred.json and the prefloor file is kept."""
     cand, shipped, backup = Path(cand), Path(shipped), Path(backup)
-    if backup.exists():
+    if shipped.exists() and backup.exists():
         raise SystemExit(f"{backup.name} already exists: promotion already done?")
+    if not shipped.exists() and material is None:
+        raise SystemExit(f"{shipped.name} not found")
     C = json.loads(cand.read_text())
     fl = C["meta"].get("floor_lift", {})
     if fl.get("status") != "CANDIDATE":
@@ -1058,22 +1107,42 @@ def promote(cand: Path = CANDIDATE, shipped: Path = SHIPPED,
     if material is not None and fl.get("material", material) != material:
         raise SystemExit(f"{cand.name} was built for {fl.get('material')}, not {material}")
     prefloor = shipped.with_name(shipped.stem + "_prefloor.json")
+    base = prefloor.with_name(fl["baseline"]) if fl.get("baseline") else prefloor
+    if material is not None and base != prefloor and backup != prefloor:
+        # the lift multiplied a new vacuum kernel (water's first kernel, or poly with
+        # its 20 anchor spliced in): it becomes the prefloor the orbit fold reads
+        if not base.exists():
+            raise SystemExit(f"{base.name} (the probe's vacuum baseline) is missing")
+        if prefloor.exists():
+            pb = prefloor.with_name(prefloor.stem + backup.stem[len(shipped.stem):] + ".json")
+            if pb.exists():
+                raise SystemExit(f"{pb.name} already exists")
+            pb.write_bytes(prefloor.read_bytes())
+            print(f"backup {pb.name}")
+        prefloor.write_bytes(base.read_bytes())
+        base.unlink()
+        print(f"installed vacuum baseline {base.name} -> {prefloor.name}")
     if material is not None and backup != prefloor and not prefloor.exists():
         raise SystemExit(f"{prefloor.name} (vacuum kernel for orbit folds) is missing")
-    backup.write_bytes(shipped.read_bytes())
+    if shipped.exists():
+        backup.write_bytes(shipped.read_bytes())
+    else:
+        backup = None
     C["meta"]["floor_lift"]["status"] = f"PROMOTED {date} ({label})"
     C["meta"]["floor_lift"]["prefloor_backup"] = prefloor.name
-    if backup != prefloor:
+    if backup is not None and backup != prefloor:
         C["meta"]["floor_lift"]["replaced_backup"] = backup.name
     d = C["meta"].get("description", "")
     if d.startswith("CANDIDATE "):
         C["meta"]["description"] = d[len("CANDIDATE "):]
     shipped.write_text(json.dumps(C, indent=1) + "\n")
     cand.unlink()
-    print(f"backup {backup.name}; promoted -> {shipped.name}; removed {cand.name}")
+    print(f"backup {backup.name if backup else '(none: first kernel)'}; promoted -> "
+          f"{shipped.name}; removed {cand.name}")
 
 
-def promote_material(material: str = "aluminium", date: str | None = None) -> None:
+def promote_material(material: str = "aluminium", date: str | None = None,
+                     backup_suffix: str = "_transferred") -> None:
     """CLI promote. Aluminium keeps the 2026-12-14 option-A paths; poly / EVA install
     their own measured candidate over the transferred kernel (option B)."""
     date = date or __import__("datetime").date.today().isoformat()
@@ -1083,7 +1152,7 @@ def promote_material(material: str = "aluminium", date: str | None = None) -> No
     prof = PROFILES[material]
     shipped = Path(prof["shipped"])
     promote(prof["candidate"], shipped,
-            shipped.with_name(shipped.stem + "_transferred.json"), date,
+            shipped.with_name(shipped.stem + backup_suffix + ".json"), date,
             "user option B: own floor probe", material)
 
 
@@ -1203,7 +1272,10 @@ def main(argv=None) -> int:
     pe.add_argument("--spots", type=float, nargs="+", default=None,
                     help="default: the material's profile")
     pe.add_argument("--seeds", type=int, default=SEEDS)
-    pe.add_argument("--floor-cm", type=float, default=FLOOR_CM)
+    pe.add_argument("--floor-cm", type=float, default=None,
+                    help=f"floor top below phantom centre (default: profile, else {FLOOR_CM:g})")
+    pe.add_argument("--baseline", type=Path, default=None,
+                    help="no-floor kernel the lift multiplies (default: the profile's)")
     pe.add_argument("--hist-exp", type=float, default=HIST_EXP)
     pe.add_argument("--threads", type=int, default=1)
     ps = sub.add_parser("estimate")
@@ -1233,13 +1305,16 @@ def main(argv=None) -> int:
     pp = sub.add_parser("promote")
     pp.add_argument("--material", default="aluminium", choices=sorted(PROFILES))
     pp.add_argument("--date", default=None, help="promotion date stamp (default today)")
+    pp.add_argument("--backup-suffix", default="_transferred",
+                    help="shipped kernel backup <stem><suffix>.json (and the old prefloor's, "
+                         "when a new vacuum baseline is installed)")
     px = sub.add_parser("transfer")
     px.add_argument("materials", nargs="*", default=list(TRANSFER_TARGETS))
     px.add_argument("--check-only", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "emit":
         emit(a.out, a.anchors, a.spots, a.seeds, a.floor_cm, a.hist_exp, a.threads,
-             a.material)
+             a.material, a.baseline)
     elif a.cmd == "estimate":
         estimate(a.out, a.nproc)
     elif a.cmd == "build":
@@ -1249,7 +1324,7 @@ def main(argv=None) -> int:
     elif a.cmd == "topup":
         topup(a.out, a.spots, a.nodes_from, a.extra, a.threads)
     elif a.cmd == "promote":
-        promote_material(a.material, a.date)
+        promote_material(a.material, a.date, a.backup_suffix)
     elif a.cmd == "transfer":
         for m in a.materials:
             if not a.check_only:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Per-material SPE proton depth kernel: polyethylene or EVA suit laminate.
+# Per-material SPE proton depth kernel: polyethylene, water or EVA suit laminate.
 #
 # Why. The shipped SPE depth kernel (lunarsim/data/spe_proton_kernel_depth.json) is
 # transported through an Al shell. Polyethylene walls and the EVA suit fold on it
@@ -9,8 +9,9 @@
 #
 # Same geometry, phantom, scorers (D/I/N), 31-node base grid and 8 seeds as the Al
 # kernel. Depth grids: evasuit 0-2 g/cm2 (suit ~0.28), polyethylene 0-75 g/cm2
-# (75 is the geometry cap: R_out 94.8 cm, spot 130 cm). Thicker poly walls keep
-# folding on the Al kernel (amber).
+# (75 is the geometry cap: R_out 94.8 cm, spot 130 cm), water 0-75 g/cm2 with
+# 0.5/1 in the base grid (added 2026-12-20). Thicker walls keep folding on the Al
+# kernel (amber) until an extend batch (see run_spe_poly_extend.sh) is run.
 #
 # Steps (each batch is skipped if its .done marker exists, so a re-run resumes):
 #   1. base batch (31 nodes x depths x 8 seeds) + threshold batch (CSDA-placed
@@ -21,7 +22,7 @@
 #      interpolated (added 2026-12-02);
 #   3. up to $PASSES automatic top-up passes (the Al kernel's own node-thinning
 #      check, target-blind), stopping early when the plan is empty;
-#   3b. polyethylene only: variance-targeted Aug-1972 reseed at 35/50/75 g/cm2
+#   3b. polyethylene and water: variance-targeted Aug-1972 reseed at 35/50/75 g/cm2
 #      (8 more seeds on the nodes carrying half the fold's MC variance; seeds
 #      numbered after the kernel's own, so they pool as independent samples);
 #   4. report (includes material/Al ratios at equal g/cm2; bare point must be ~1).
@@ -32,15 +33,17 @@
 #   export TOPAS_G4_DATA_DIR=~/G4Data
 #   bash paper/run_spe_material.sh evasuit 2>&1 | tee runs/spe_eva.log
 #   bash paper/run_spe_material.sh polyethylene 2>&1 | tee runs/spe_poly.log
+#   bash paper/run_spe_material.sh water 2>&1 | tee runs/spe_water.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${TOPAS_G4_DATA_DIR:?export TOPAS_G4_DATA_DIR=~/G4Data first}"
 
-MAT=${1:?usage: run_spe_material.sh evasuit|polyethylene}
+MAT=${1:?usage: run_spe_material.sh evasuit|polyethylene|water}
 case "$MAT" in
     evasuit) TAG=eva ;;
     polyethylene) TAG=poly ;;
-    *) echo "material must be evasuit or polyethylene" >&2; exit 2 ;;
+    water) TAG=water ;;
+    *) echo "material must be evasuit, polyethylene or water" >&2; exit 2 ;;
 esac
 PASSES=${PASSES:-2}
 PY=.venv/bin/python
@@ -89,7 +92,7 @@ for pass in $(seq 1 "$PASSES"); do
     "${K[@]}" merge --base "$CAND" --out "$T" --dest "$CAND"
 done
 
-if [ "$MAT" = polyethylene ]; then
+if [ "$MAT" = polyethylene ] || [ "$MAT" = water ]; then
     RS=runs/spe_${TAG}_reseed
     [ -f "$RS/manifest.json" ] || "${K[@]}" topup --base "$CAND" --out "$RS" \
         --depths 35 50 75 --reseed-depths 35 50 75 --reseed-var-frac 0.5 \

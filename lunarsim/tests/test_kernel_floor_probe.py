@@ -525,7 +525,12 @@ class Materials(unittest.TestCase):
     def test_profiles_point_at_existing_kernels_and_anchors(self):
         for m, prof in P.PROFILES.items():
             self.assertIn(m, config.MATERIALS)
+            self.assertIn("candidate", Path(prof["candidate"]).name)
+            if m == "water" and not Path(prof["baseline"]).exists():
+                continue                  # water's vacuum kernel is built on the PC
             for k in ("baseline", "shipped"):
+                if m == "water" and k == "shipped":
+                    continue
                 self.assertTrue(Path(prof[k]).exists(), (m, k))
             self.assertIn("candidate", Path(prof["candidate"]).name)
             for a in prof["anchors"]:
@@ -616,7 +621,7 @@ class Materials(unittest.TestCase):
             self.assertAlmostEqual(h1 / h0, 1.07)
         for w in (0.0, 50.0):             # bare keeps the exact Al-measured lift
             self.assertEqual(_point(C, w)["species"], _point(ship, w)["species"])
-        self.assertIn("measured (polyethylene) vs transferred (Al)", txt)
+        self.assertIn("measured (polyethylene) vs shipped floor lift", txt)
         self.assertIn("untouched anchors identical to shipped: yes", txt)
         self.assertNotIn("GATE_STEP", txt)
 
@@ -628,3 +633,118 @@ class Materials(unittest.TestCase):
         self.assertAlmostEqual(_point(C, 1.0)["species"]["He"]["R"]["deep"]["I"][3] / h0, 1.12)
         self.assertIn("evasuit phi 400", txt)
         self.assertNotIn("19 ", txt.split("measured")[0].split("g/cm2")[-1][:0] or "")
+
+
+class WaterAndPoly20(unittest.TestCase):
+    """2026-12-20: water (no shipped kernel yet) and the poly 20 g/cm2 anchor."""
+
+    def tearDown(self):
+        P.use_material("aluminium")
+
+    def _water_profile(self, d):
+        """Water profile pointed at a temp vacuum baseline (the poly prefloor's
+        numbers stand in) and a shipped path that does not exist."""
+        base = d / "k_water_candidate.json"
+        base.write_text(Path(P.PROFILES["polyethylene"]["baseline"]).read_text())
+        prof = dict(P.PROFILES["water"], baseline=base, shipped=d / "k_water.json",
+                    candidate=d / "k_water_floor_candidate.json",
+                    anchors=(2.025, 10.0))
+        return prof
+
+    def test_emit_water_floor_and_baseline_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            prof = self._water_profile(d)
+            with mock.patch.dict(P.PROFILES, {"water": prof}):
+                with redirect_stdout(io.StringIO()):
+                    P.emit(d / "probe", material="water")
+            probe = json.loads((d / "probe" / "probe.json").read_text())
+            self.assertEqual(probe["floor_cm"], 45.0)
+            self.assertEqual(probe["baseline"], str(prof["baseline"]))
+            m = json.loads((d / "probe" / "floor_s180" / "manifest.json").read_text())
+            self.assertTrue(all(r["name"].startswith("water") for r in m["runs"]))
+        self.assertEqual(P.PROFILES["water"]["floor_cm"], 45.0)
+        P.use_material("water")
+        self.assertLess(P.shell_r_out_cm(20.0), 45.0)
+
+    def test_build_water_without_shipped_kernel(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            prof = self._water_profile(d)
+            pre = json.loads(prof["baseline"].read_text())
+            depths = [2.025, 10.0]
+            fake = {"probe": {"material": "water", "anchors": depths, "spots": [180.0],
+                              "floor_cm": 45.0, "baseline": str(prof["baseline"])},
+                    "nofloor": {180.0: _arm_from(pre, depths)},
+                    "floor": {180.0: _arm_from(pre, depths, 1.09)}, "incomplete": []}
+            out = d / "probe"
+            for a in ("floor_s180", "nofloor_s180"):
+                (out / a).mkdir(parents=True)
+                (out / a / "manifest.json").write_text(json.dumps({"seeds": 8}))
+            with mock.patch.dict(P.PROFILES, {"water": prof}), \
+                    mock.patch.object(P, "collect", return_value=fake):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    P.build(out)
+            C = json.loads(prof["candidate"].read_text())
+            self.assertFalse(prof["shipped"].exists())
+        al = json.loads(P.SHIPPED.read_text())
+        self.assertEqual(_point(C, 0.0)["species"], _point(al, 0.0)["species"])
+        self.assertEqual(_point(C, 50.0)["species"], _point(pre, 50.0)["species"])
+        h0 = _point(pre, 10.0)["species"]["H"]["R"]["skin"]["D"][2]
+        self.assertAlmostEqual(_point(C, 10.0)["species"]["H"]["R"]["skin"]["D"][2] / h0,
+                               1.09)
+        fl = C["meta"]["floor_lift"]
+        self.assertEqual(fl["baseline"], "k_water_candidate.json")
+        self.assertIn("no k_water.json yet", fl["untouched_from"])
+        txt = buf.getvalue()
+        self.assertIn("identical to baseline (bare from Al): yes", txt)
+        self.assertIn("first kernel for this material", txt)
+
+    def test_promote_first_kernel_installs_baseline_as_prefloor(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ship, base = d / "k_water.json", d / "k_water_candidate.json"
+            cand = d / "k_water_floor_candidate.json"
+            base.write_text(json.dumps(_mini([0.0, 2.025])))
+            vac = base.read_bytes()
+            C = _mini([0.0, 2.025], {2.025: 1.1}, "CANDIDATE")
+            C["meta"]["floor_lift"].update(material="water", baseline=base.name)
+            cand.write_text(json.dumps(C))
+            with redirect_stdout(io.StringIO()):
+                P.promote(cand, ship, d / "k_water_transferred.json", "2026-12-20",
+                          "first", material="water")
+            self.assertEqual((d / "k_water_prefloor.json").read_bytes(), vac)
+            self.assertFalse(base.exists())
+            self.assertFalse(cand.exists())
+            self.assertFalse((d / "k_water_transferred.json").exists())
+            fl = json.loads(ship.read_text())["meta"]["floor_lift"]
+            self.assertTrue(fl["status"].startswith("PROMOTED 2026-12-20"))
+            self.assertNotIn("replaced_backup", fl)
+
+    def test_promote_poly20_backs_up_shipped_and_prefloor(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ship, pre = d / "k_poly.json", d / "k_poly_prefloor.json"
+            base = d / "k_poly_prefloor_anchor20_candidate.json"
+            cand = d / "k_poly_floor_candidate.json"
+            (d / "k_poly_transferred.json").write_text("{}")     # option-B backup exists
+            ship.write_text(json.dumps(_mini([0.0, 10.0], {10.0: 1.1}, "PROMOTED x")))
+            pre.write_text(json.dumps(_mini([0.0, 10.0])))
+            base.write_text(json.dumps(_mini([0.0, 10.0, 20.0])))
+            old_ship, old_pre, new_pre = ship.read_bytes(), pre.read_bytes(), base.read_bytes()
+            C = _mini([0.0, 10.0, 20.0], {10.0: 1.1, 20.0: 1.08}, "CANDIDATE")
+            C["meta"]["floor_lift"].update(material="polyethylene", baseline=base.name)
+            cand.write_text(json.dumps(C))
+            with self.assertRaises(SystemExit):     # default suffix collides
+                P.promote(cand, ship, d / "k_poly_transferred.json", material="polyethylene")
+            with redirect_stdout(io.StringIO()):
+                P.promote(cand, ship, d / "k_poly_pre20.json", "2026-12-20", "poly 20",
+                          material="polyethylene")
+            self.assertEqual((d / "k_poly_pre20.json").read_bytes(), old_ship)
+            self.assertEqual((d / "k_poly_prefloor_pre20.json").read_bytes(), old_pre)
+            self.assertEqual(pre.read_bytes(), new_pre)
+            self.assertFalse(base.exists())
+            self.assertEqual([p["wall_gcm2"] for p in json.loads(ship.read_text())["points"]],
+                             [0.0, 10.0, 20.0])
+

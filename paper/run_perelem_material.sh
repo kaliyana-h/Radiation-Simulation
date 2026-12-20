@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Per-element (10-ion) thin-wall GCR kernels through polyethylene and the EVA laminate.
+# Per-element (10-ion) thin-wall GCR kernels through polyethylene, water and the EVA laminate.
 #
 # Why. Under the per-element default every polyethylene / suit wall folds on the
 # ALUMINIUM per-element kernel (GUI amber "indicative"). This builds the same recipe
@@ -8,6 +8,7 @@
 # histories scaled by (spot/22)^2); the bare anchor is copied from the Al kernel.
 #   evasuit       656 runs  (0.06x the Al 45 cm 50-anchor batch)
 #   polyethylene 1808 runs  (2.1x; the poly 50 anchor at 70 histories is ~93% of it)
+#   water        2136 runs  (2.08x; anchors 2.025/10/20/50, added 2026-12-20)
 # The script is resumable: re-running it skips finished runs and re-uses the batch.
 #
 # Output is a CANDIDATE (lunarsim/data/gcr_thinwall_kernel_perelem_*_candidate.json),
@@ -18,14 +19,16 @@
 #   export TOPAS_G4_DATA_DIR=~/G4Data
 #   bash paper/run_perelem_material.sh evasuit 2>&1 | tee runs/perelem_eva.log
 #   bash paper/run_perelem_material.sh polyethylene 2>&1 | tee runs/perelem_poly.log
+#   bash paper/run_perelem_material.sh water 2>&1 | tee runs/perelem_water.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${TOPAS_G4_DATA_DIR:?export TOPAS_G4_DATA_DIR=~/G4Data first}"
 
-MAT=${1:?usage: run_perelem_material.sh evasuit|polyethylene}
+MAT=${1:?usage: run_perelem_material.sh evasuit|polyethylene|water}
 case "$MAT" in
     evasuit) TAG=eva ;;
     polyethylene) TAG=poly ;;
+    water) TAG=water ;;
     *) echo "unknown material $MAT"; exit 2 ;;
 esac
 PY=.venv/bin/python

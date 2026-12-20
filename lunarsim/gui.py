@@ -374,7 +374,7 @@ def _shape_options(value) -> list[dict]:
 
 # wall material the SPE depth kernel was transported through (dosimetry._spe_kernel_material)
 _SPE_KERNEL_LABEL = {"aluminium": "Al kernel", "polyethylene": "polyethylene kernel",
-                     "evasuit": "EVA-suit kernel"}
+                     "evasuit": "EVA-suit kernel", "water": "water kernel"}
 
 
 def _spe_scenario(event, sky=None, horizon=None, orbit=None) -> "SPEScenario":

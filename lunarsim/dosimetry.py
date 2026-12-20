@@ -1291,6 +1291,9 @@ def _load_gcr_thinwall_kernel_perelem() -> dict:
 _GCR_THINWALL_KERNEL_PERELEM_MATERIAL = {
     "polyethylene": Path(__file__).with_name("data") / "gcr_thinwall_kernel_perelem_poly.json",
     "evasuit":      Path(__file__).with_name("data") / "gcr_thinwall_kernel_perelem_eva.json",
+    # water (2026-12-20, file-gated: built by paper/run_perelem_material.sh water +
+    # paper/kernel_floor_probe.py --material water; absent -> Al fallback, amber)
+    "water":        Path(__file__).with_name("data") / "gcr_thinwall_kernel_perelem_water.json",
 }
 
 
@@ -1360,7 +1363,7 @@ def _gcr_calibration_material(spec) -> str:
     if not getattr(spec, "walls", None):
         return "aluminium"
     ad = spec.areal_density_gcm2()
-    for material in ("evasuit", "polyethylene"):
+    for material in ("evasuit", "polyethylene", "water"):
         if not (_has_gcr_kernel(material) or _has_perelem_material_kernel(material)):
             continue
         family = _GCR_KERNEL_FAMILIES.get(material, (material,))
@@ -1887,8 +1890,11 @@ def _load_spe_kernel() -> dict:
 _SPE_DEPTH_KERNEL_MATERIAL = {
     "polyethylene": Path(__file__).with_name("data") / "spe_proton_kernel_depth_poly.json",
     "evasuit":      Path(__file__).with_name("data") / "spe_proton_kernel_depth_eva.json",
+    # water (2026-12-20, file-gated: paper/run_spe_material.sh water)
+    "water":        Path(__file__).with_name("data") / "spe_proton_kernel_depth_water.json",
 }
-_SPE_KERNEL_FAMILIES = {"polyethylene": ("polyethylene",), "evasuit": ("evasuit", "lcvg")}
+_SPE_KERNEL_FAMILIES = {"polyethylene": ("polyethylene",), "evasuit": ("evasuit", "lcvg"),
+                        "water": ("water",)}
 
 
 def _spe_depth_kernel_path(material: str = "aluminium") -> Path:
