@@ -1,0 +1,25 @@
+wrote /home/simulationuser/topas/lunarsim/data/gcr_thinwall_kernel_perelem_water_floor_candidate.json  (lift from the 180 cm arms; anchors lifted [2.025, 10.0, 20.0], untouched [0.0, 50.0]; regularised 134/420 node lifts at rel SEM > 0.3)
+
+smoothing check, phi 400 (E / no-floor kernel): unsmoothed lift (= compare 'hi') vs candidate; they should agree within the +- of the compare table
+   2.025 g/cm2: unsmoothed 1.149   candidate 1.105
+      10 g/cm2: unsmoothed 1.164   candidate 1.123
+      20 g/cm2: unsmoothed 1.137   candidate 1.102
+
+water phi 400 MV   candidate / no-floor kernel (= measured lift)
+ g/cm2  ship E  cand E      E    +-   skin  Qskin      H     He
+ 2.025   232.8   257.2  1.105 0.055  1.131  0.987  1.231  1.235
+    10   189.5   212.8  1.123 0.086  1.178  1.031  1.217  1.136
+    19   151.6   167.2  1.103 0.092  1.077  0.998  1.142  1.093
+    20   148.9   164.1  1.102 0.099  1.070  0.995  1.136  1.090
+
+water phi 1100 MV   candidate / no-floor kernel (= measured lift)
+ g/cm2  ship E  cand E      E    +-   skin  Qskin      H     He
+ 2.025    93.2   103.7  1.113 0.055  1.155  0.970  1.252  1.336
+    10    79.9    91.8  1.149 0.076  1.213  1.036  1.269  1.218
+    19    65.0    73.3  1.129 0.076  1.100  1.035  1.181  1.145
+    20    63.9    72.0  1.127 0.081  1.091  1.035  1.175  1.139
+
+untouched anchors identical to baseline (bare from Al): yes
+
+no gcr_thinwall_kernel_perelem_water.json yet: nothing to compare the measured lift against (first kernel for this material).
+CANDIDATE: shipped kernel, CAL and flood untouched; promotion is the user's call.
