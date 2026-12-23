@@ -159,7 +159,7 @@ def illumination_problems(depth_m: float, beam_spot_cm: float, n_edge: int = 72)
 # --------------------------------------------------------------------------
 _REG_COMPONENTS = ('8 "Oxygen" "Sodium" "Magnesium" "Aluminum" "Silicon" '
                    '"Calcium" "Titanium" "Iron"')
-_REG_FRACTIONS = "8 0.4184 0.0026 0.0585 0.0604 0.1885 0.0773 0.0569 0.1374"
+_REG_FRACTIONS = "8 0.4197 0.0026 0.0604 0.0642 0.1920 0.0788 0.0509 0.1313"
 
 # (material name, density g/cm^3, depth_top_cm, depth_bottom_cm below surface)
 REGOLITH_LAYERS = [

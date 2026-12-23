@@ -134,7 +134,7 @@ REGOLITH_LAYERS = (("LunarReg176", 1.76, 0.0, 22.0),
                    ("LunarReg178", 1.78, 71.0, 300.0))
 MARE_COMPONENTS = ('8 "Oxygen" "Sodium" "Magnesium" "Aluminum" "Silicon" '
                    '"Calcium" "Titanium" "Iron"')
-MARE_FRACTIONS = "8 0.4184 0.0026 0.0585 0.0604 0.1885 0.0773 0.0569 0.1374"
+MARE_FRACTIONS = "8 0.4197 0.0026 0.0604 0.0642 0.1920 0.0788 0.0509 0.1313"
 
 
 # --------------------------------------------------------------------------

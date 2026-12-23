@@ -52,15 +52,17 @@ class TestCompositionGenerator(unittest.TestCase):
         self.assertLess(h["Ti"] + h["Fe"], 0.25 * (m["Ti"] + m["Fe"]))
         self.assertGreater(h["Al"], 2.0 * m["Al"])
 
-    def test_recomputed_mare_tracks_shipped_default(self):
-        # The generator recomputes mare from the stated assay; it must stay within
-        # the documented ~0.3% of the canonical shipped vector (it does NOT replace
-        # it). Shipped mare, from lunar_environment.txt:
-        shipped = {"O": 0.4184, "Na": 0.0026, "Mg": 0.0585, "Al": 0.0604,
-                   "Si": 0.1885, "Ca": 0.0773, "Ti": 0.0569, "Fe": 0.1374}
-        m = rc.element_fractions(rc.ASSAYS["mare"])
-        for el, v in shipped.items():
-            self.assertAlmostEqual(m[el], v, delta=0.0015)
+    def test_shipped_blocks_match_generator(self):
+        # lunar_environment.txt must carry exactly what the generator emits for
+        # both sites (mare = Lunar Sourcebook Table 7.15 col 17a, highland =
+        # col 16), so the shipped materials stay reproducible from the source.
+        import pathlib
+        env = (pathlib.Path(__file__).resolve().parents[2]
+               / "lunar_environment.txt").read_text()
+        for site in ("mare", "highland"):
+            for line in rc.topas_blocks(site).splitlines():
+                if "/Fractions" in line:
+                    self.assertIn(line, env)
 
     def test_emit_blocks_cover_three_densities(self):
         blocks = rc.topas_blocks("highland")

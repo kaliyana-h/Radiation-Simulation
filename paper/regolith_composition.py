@@ -6,17 +6,16 @@ Converts a published major-oxide soil assay (wt%) into the 8-element mass
 fractions TOPAS needs, renormalised to 1.0, and can emit the TOPAS material
 blocks verbatim.  Two sites are defined:
 
-  mare      Apollo-17 high-Ti mare basalt (Taurus-Littrow).  The LunarReg*
-            composition already shipped in lunar_environment.txt and the tool's
-            DEFAULT -- every existing result/anchor is mare-surface.  NOTE: the
-            shipped mare (O 0.4184 ...) was reduced from a fuller assay that
-            carried trace oxides; recomputing from the 7 major oxides below
-            lands at O 0.4171, ~0.3% off (negligible, within assay scatter).
-            The shipped values stay CANONICAL -- this generator does not
-            replace them; it documents the method and is the source for
-            highland.
+  mare      Apollo-17 high-Ti mare soil (Taurus-Littrow), the average of 11
+            Apollo-17 mare soils, Lunar Sourcebook (Heiken, Vaniman & French
+            1991) Table 7.15 col 17a, p.346.  The LunarReg* blocks in
+            lunar_environment.txt are emitted verbatim by this generator
+            (--emit mare) and are the tool's DEFAULT terrain.  (Switched
+            2026-12-23 from an unsourced assay 39.9/9.4/11.3/17.5/9.6/10.7/0.35,
+            O 0.4184; every mare-surface anchor before that date used it.)
 
-  highland  Apollo-16 feldspathic (anorthositic) highland soil.  The
+  highland  Apollo-16 average soil, Lunar Sourcebook Table 7.15 col 16,
+            p.346 -- the same table as mare.  Feldspathic (anorthositic): the
             programmatically relevant south-pole / far-side terrain: much lower
             Fe/Ti (weak fast-neutron producers) and higher Al/Ca, so it
             generates a softer, weaker regolith albedo-neutron field.
@@ -53,10 +52,10 @@ _OX = {"SiO2": ("Si", 1, 2, 60.08), "TiO2": ("Ti", 1, 2, 79.87),
 
 # Published major-oxide assays (wt%).  Sources in the module docstring.
 ASSAYS: dict[str, dict[str, float]] = {
-    # Apollo-17 70181 high-Ti mare soil (the composition already shipped).
-    "mare":     {"SiO2": 39.9, "TiO2": 9.4, "Al2O3": 11.3, "FeO": 17.5,
-                 "MgO": 9.6, "CaO": 10.7, "Na2O": 0.35},
-    # Apollo-16 mature feldspathic highland soil.
+    # Apollo-17 mare-soil average = Lunar Sourcebook Table 7.15 col 17a, p.346.
+    "mare":     {"SiO2": 40.6, "TiO2": 8.4, "Al2O3": 12.0, "FeO": 16.7,
+                 "MgO": 9.9, "CaO": 10.9, "Na2O": 0.35},
+    # Apollo-16 average soil = Lunar Sourcebook Table 7.15 col 16, p.346 (exact).
     "highland": {"SiO2": 45.0, "TiO2": 0.54, "Al2O3": 27.3, "FeO": 5.1,
                  "MgO": 5.7, "CaO": 15.7, "Na2O": 0.46},
 }
@@ -87,11 +86,6 @@ def topas_blocks(site: str) -> str:
     fracs = " ".join(f"{fr[e]:.4f}" for e in _ORDER)
     stem = STEM[site]
     out: list[str] = []
-    if site == "mare":
-        out += ["# NOTE: recomputed mare (O 0.4171) differs ~0.3% from the",
-                "# CANONICAL shipped mare (O 0.4184); do NOT replace the shipped",
-                "# LunarReg* blocks with these -- it would move every anchor.",
-                ""]
     for tag, rho in DENSITIES:
         name = f"{stem}{tag}"
         out += [
