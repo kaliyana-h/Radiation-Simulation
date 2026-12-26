@@ -76,7 +76,8 @@ default and run_spe_material.sh runs them (poly 0.5, 1 g/cm2).
 `adddepths --extend` measures depths ABOVE the grid the same way (default: the
 material's "extend_depths", poly 100/150/200 g/cm2 = the Al grid's deep end). Walls
 that no longer fit the 200 cm source sphere get a larger stand-off (beam_radius_cm);
-the whole sequence is paper/run_spe_poly_extend.sh (2026-12-09).
+the whole sequence is paper/run_spe_poly_extend.sh (2026-12-09); any material:
+MATERIAL=water bash paper/run_spe_extend.sh (2026-12-26).
 Promote with git mv to spe_proton_kernel_depth_{poly,eva}.json; dosimetry then folds
 >=80%-family designs inside the grid on it (no amber), everything else on Al.
 """
