@@ -1890,7 +1890,10 @@ def _load_spe_kernel() -> dict:
 _SPE_DEPTH_KERNEL_MATERIAL = {
     "polyethylene": Path(__file__).with_name("data") / "spe_proton_kernel_depth_poly.json",
     "evasuit":      Path(__file__).with_name("data") / "spe_proton_kernel_depth_eva.json",
-    # water (2026-12-20, file-gated: paper/run_spe_material.sh water)
+    # water 0-200 g/cm^2 (extended 2026-12-26, paper/run_spe_extend.sh; the 0-75 kernel
+    # is kept as spe_proton_kernel_depth_water_pre_ext.json). Caveat: Aug-1972 behind
+    # 100-200 g/cm^2 has a statistical uncertainty of about 12-27%, and the energy-grid
+    # (thinning) check is not met at 100 and 200 g/cm^2. Feb-1956 / Oct-1989 are fine.
     "water":        Path(__file__).with_name("data") / "spe_proton_kernel_depth_water.json",
 }
 _SPE_KERNEL_FAMILIES = {"polyethylene": ("polyethylene",), "evasuit": ("evasuit", "lcvg"),
