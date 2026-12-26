@@ -1,0 +1,84 @@
+SPE depth kernel spe_proton_kernel_depth_water_ext_candidate.json: 13 depths, 371 nodes 10-20000 MeV, 8 seeds
+provenance: {'git': 'b1d5ec5b', 'engine': 'kernel_gen', 'lis_form': 'rigidity', 'perelement': 'perelement', 'emax_per_nuc': 20000.0, 'shape': 'pernuc', 'cal': 1.0, 'date': '2026-12-23T08:48Z'}
+sky fraction 1 (beamed upper bound; GUI default 0.5); isotropic-2pi values are exactly half
+
+== aug1972: Koldobskiy et al. 2021 Band fit (GLE 24+25), phi(>30) 5.93e+09 /cm2, binned 3.95e+10 /cm2
+   wall    skin D    skin N    skin I     BFO D     BFO N   Q_N    rel maxnode   thin%  ll/bin thinLL%
+  g/cm2       mGy       mSv       mSv       mGy       mSv
+     50     6.904     10.24     9.134     5.982       8.9  1.49  0.039    0.09    +2.6   0.990    +1.0
+     75     2.264     3.834     3.371     2.042     3.557  1.74  0.055    0.07    +3.7   0.990    +1.1
+    100     1.081     3.076     2.603     1.061     3.279  3.09  0.432    0.42   -17.6   0.997   -30.0
+    150    0.2426     0.583    0.5157    0.2806    0.7281  2.60  0.117    0.08   +10.3   0.974    +1.9
+    200    0.1256    0.3252    0.2637    0.1356    0.4741  3.50  0.349    0.34   -27.6   0.973   -28.1
+  vs aluminium kernel at the same g/cm2 (water/Al, log-log fold, report only):
+        50 g/cm2  skin D 0.570 N 0.258   BFO D 0.535 N 0.372
+        75 g/cm2  skin D 0.457 N 0.139   BFO D 0.439 N 0.288
+       100 g/cm2  skin D 0.401 N 0.140   BFO D 0.444 N 0.416
+       150 g/cm2  skin D 0.184 N 0.046   BFO D 0.269 N 0.165
+       200 g/cm2  skin D 0.160 N 0.043   BFO D 0.243 N 0.190
+  vs legacy one-wall kernel (King spectrum) @147.5 g/cm2 (report only, not a gate):
+    skin D: new 0.2547  old 0.07876  new/old 3.234  (isotropic-2pi 1.617)
+    skin N: new 0.6121  old 0.2142  new/old 2.858  (isotropic-2pi 1.429)
+    BFO  D: new 0.2945  old 0.09083  new/old 3.243  (isotropic-2pi 1.621)
+    BFO  N: new 0.7572  old 0.1109  new/old 6.826  (isotropic-2pi 3.413)
+  decomposition: protons below the old kernel's first node (430 MeV)
+    skin D: share from <430 MeV  38.8%   new(>=430)/old 1.976
+    skin N: share from <430 MeV  51.5%   new(>=430)/old 1.384
+    BFO  D: share from <430 MeV  49.9%   new(>=430)/old 1.615
+    BFO  N: share from <430 MeV  61.0%   new(>=430)/old 2.657
+  CHECK (bin fold): one node >50% of BFO N, or thinning >5%, at [100.0, 150.0, 200.0] g/cm2
+  CHECK (log-log fold): thinning >5% at [100.0, 200.0] g/cm2 -> node grid too coarse there
+
+== oct1989: Koldobskiy et al. 2021 Band fit (GLE 43+44+45), phi(>30) 1.77e+09 /cm2, binned 3.7e+09 /cm2
+   wall    skin D    skin N    skin I     BFO D     BFO N   Q_N    rel maxnode   thin%  ll/bin thinLL%
+  g/cm2       mGy       mSv       mSv       mGy       mSv
+     50     17.24     25.09     22.52     15.55     22.82  1.47  0.022    0.09    +0.0   0.997    -0.8
+     75      8.06     12.67     11.27     7.522     12.12  1.61  0.029    0.10    +0.5   0.996    -0.5
+    100     4.695     8.838     7.729     4.311     8.161  1.89  0.144    0.14    -5.3   0.998    -7.7
+    150     1.751     3.326      2.92     1.802     3.581  1.99  0.041    0.11    +1.7   0.992    -0.3
+    200    0.8707     1.897     1.598    0.8611     2.049  2.38  0.077    0.12    -2.7   0.990    -4.0
+  vs aluminium kernel at the same g/cm2 (water/Al, log-log fold, report only):
+        50 g/cm2  skin D 0.740 N 0.463   BFO D 0.673 N 0.560
+        75 g/cm2  skin D 0.665 N 0.311   BFO D 0.618 N 0.496
+       100 g/cm2  skin D 0.628 N 0.268   BFO D 0.592 N 0.491
+       150 g/cm2  skin D 0.466 N 0.146   BFO D 0.521 N 0.362
+       200 g/cm2  skin D 0.379 N 0.118   BFO D 0.424 N 0.309
+  vs legacy one-wall kernel (King spectrum) @147.5 g/cm2 (report only, not a gate):
+    skin D: new 1.824  old 0.5071  new/old 3.597  (isotropic-2pi 1.798)
+    skin N: new 3.451  old 1.513  new/old 2.281  (isotropic-2pi 1.140)
+    BFO  D: new 1.874  old 0.5989  new/old 3.130  (isotropic-2pi 1.565)
+    BFO  N: new 3.704  old 0.8257  new/old 4.486  (isotropic-2pi 2.243)
+  decomposition: protons below the old kernel's first node (430 MeV)
+    skin D: share from <430 MeV   9.0%   new(>=430)/old 3.242
+    skin N: share from <430 MeV  15.4%   new(>=430)/old 1.919
+    BFO  D: share from <430 MeV  11.0%   new(>=430)/old 2.743
+    BFO  N: share from <430 MeV  19.1%   new(>=430)/old 3.590
+  CHECK (bin fold): one node >50% of BFO N, or thinning >5%, at [100.0] g/cm2
+  CHECK (log-log fold): thinning >5% at [100.0] g/cm2 -> node grid too coarse there
+
+== feb1956: Koldobskiy et al. 2021 Band fit (GLE 5), phi(>30) 1.12e+09 /cm2, binned 3.09e+09 /cm2
+   wall    skin D    skin N    skin I     BFO D     BFO N   Q_N    rel maxnode   thin%  ll/bin thinLL%
+  g/cm2       mGy       mSv       mSv       mGy       mSv
+     50      46.9     68.37     61.63     43.87      65.5  1.49  0.019    0.09    -1.1   0.999    -1.3
+     75     28.57     44.44     39.66     27.14     43.15  1.59  0.028    0.12    -0.6   0.999    -0.9
+    100     19.38     31.86     28.23        18     30.09  1.67  0.034    0.13    -0.1   0.999    -0.6
+    150     9.219     16.48     14.49     9.452     17.39  1.84  0.026    0.15    -0.6   0.998    -1.0
+    200     4.995     10.19     8.708     5.015     10.49  2.09  0.038    0.16    +0.5   0.997    -0.6
+  vs aluminium kernel at the same g/cm2 (water/Al, log-log fold, report only):
+        50 g/cm2  skin D 0.852 N 0.601   BFO D 0.789 N 0.701
+        75 g/cm2  skin D 0.786 N 0.450   BFO D 0.736 N 0.641
+       100 g/cm2  skin D 0.748 N 0.368   BFO D 0.702 N 0.580
+       150 g/cm2  skin D 0.619 N 0.241   BFO D 0.665 N 0.503
+       200 g/cm2  skin D 0.516 N 0.191   BFO D 0.551 N 0.419
+  vs legacy one-wall kernel (King spectrum) @147.5 g/cm2 (report only, not a gate):
+    skin D: new 9.531  old 2.599  new/old 3.668  (isotropic-2pi 1.834)
+    skin N: new 16.94  old 8.16  new/old 2.076  (isotropic-2pi 1.038)
+    BFO  D: new 9.749  old 2.873  new/old 3.393  (isotropic-2pi 1.697)
+    BFO  N: new 17.85  old 4.5  new/old 3.966  (isotropic-2pi 1.983)
+  decomposition: protons below the old kernel's first node (430 MeV)
+    skin D: share from <430 MeV   2.8%   new(>=430)/old 3.536
+    skin N: share from <430 MeV   5.1%   new(>=430)/old 1.961
+    BFO  D: share from <430 MeV   3.0%   new(>=430)/old 3.252
+    BFO  N: share from <430 MeV   6.0%   new(>=430)/old 3.698
+  CHECK (log-log fold): thinning >5% at [] g/cm2 -> none, node grid adequate
+
