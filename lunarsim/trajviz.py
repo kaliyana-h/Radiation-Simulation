@@ -267,12 +267,15 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
     for z, name in (() if orbit else _REGOLITH_PLANES):
         if z >= floor:
             _add_ground_plane(fig, go, z, rng, name)
+    # without these Plotly's default template paints pale axis walls, which wash
+    # out the translucent shell on the dark page
+    axis = dict(showbackground=False, gridcolor="#33363c", zerolinecolor="#4a4e55")
     fig.update_layout(
         title=title or "Habitat radiation cascade (GCR primaries + secondaries)",
         scene=dict(
-            xaxis=dict(title="x [cm]", range=[-rng, rng]),
-            yaxis=dict(title="y [cm]", range=[-rng, rng]),
-            zaxis=dict(title="z [cm]", range=[floor, ztop + margin]),
+            xaxis=dict(title="x [cm]", range=[-rng, rng], **axis),
+            yaxis=dict(title="y [cm]", range=[-rng, rng], **axis),
+            zaxis=dict(title="z [cm]", range=[floor, ztop + margin], **axis),
             aspectmode="data",
             camera=dict(eye=dict(x=1.7, y=1.7, z=1.1)),  # pulled back so it fits
             bgcolor="#0d0d0f"),
@@ -312,7 +315,7 @@ def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24,
             ys.append(radius * math.sin(u) * math.sin(v))
             zs.append(radius * math.cos(u))
     fig.add_trace(go.Mesh3d(
-        x=xs, y=ys, z=zs, alphahull=0, opacity=0.10,
+        x=xs, y=ys, z=zs, alphahull=0, opacity=0.18,
         color="#9aa0a6", name=name, showlegend=True, hoverinfo="name"))
 
 
@@ -335,7 +338,7 @@ def _habitat_extent(spec, orbit: bool = False) -> tuple[float, float, float]:
 
 
 def _add_hull(fig, go, xs, ys, zs, name: str, colour: str = "#9aa0a6",
-              opacity: float = 0.10):
+              opacity: float = 0.18):
     """Translucent convex-hull mesh through the given points."""
     fig.add_trace(go.Mesh3d(x=xs, y=ys, z=zs, alphahull=0, opacity=opacity,
                             color=colour, name=name, showlegend=True,
