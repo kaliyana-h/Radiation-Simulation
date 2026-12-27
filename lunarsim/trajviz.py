@@ -210,7 +210,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
         cz = spec.crew_height_cm
         fig.add_trace(go.Scatter3d(
             x=[0], y=[0], z=[cz], mode="markers",
-            marker=dict(size=6, color="#6ea9da", symbol="circle"),
+            marker=dict(size=11, color="#ffd23f", symbol="circle"),
             name="crew phantom", hoverinfo="name"))
 
     is_primary = lambda t: t.parent == 0
@@ -220,7 +220,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
         groups = [("GCR primary (from sky)", _PRIMARY_HEX, 5, 1.0,
                    [t for t in tracks if is_primary(t)]),
                   ("secondary (born in the module walls)" if orbit else
-                   "secondary (born in shield or ground)", _SECONDARY_HEX, 2, 0.5,
+                   "secondary (born in shield or ground)", _SECONDARY_HEX, 1, 0.4,
                    [t for t in tracks if not is_primary(t)])]
         for name, hexc, width, alpha, grp in groups:
             if not grp:
@@ -244,7 +244,7 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
             sec = [t for t in fam_tracks if not is_primary(t)]
             shown_legend = False
             # secondaries first (thin/faint), then primaries on top (bold/solid)
-            for grp, width, alpha in ((sec, 2, 0.45), (prim, 5, 1.0)):
+            for grp, width, alpha in ((sec, 1, 0.35), (prim, 5, 1.0)):
                 if not grp:
                     continue
                 x, y, z = _polyline(grp)
@@ -300,6 +300,40 @@ def _add_ground_plane(fig, go, z: float, half: float, name: str):
         showlegend=(z == 0.0), hovertext=name, hoverinfo="text"))
 
 
+def _add_outline(fig, go, lines, name: str, colour: str = "#e3e7ec"):
+    """Light wireframe of a shell: a translucent grey mesh alone disappears on the
+    dark page behind the tracks. Carries the legend entry for its mesh."""
+    xs, ys, zs = [], [], []
+    for line in lines:
+        for x, y, z in line:
+            xs.append(x); ys.append(y); zs.append(z)
+        xs.append(None); ys.append(None); zs.append(None)
+    fig.add_trace(go.Scatter3d(
+        x=xs, y=ys, z=zs, mode="lines", line=dict(color=colour, width=4),
+        name=name, legendgroup="wall " + name, connectgaps=False, hoverinfo="name"))
+
+
+def _sphere_lines(radius: float, full: bool = False, n: int = 48):
+    """Latitude rings every 30 deg and eight meridians of a (hemi)sphere."""
+    top = 180 if full else 90
+    def at(u, v):
+        return (radius * math.sin(u) * math.cos(v),
+                radius * math.sin(u) * math.sin(v), radius * math.cos(u))
+    rings = [[at(math.radians(d), 2 * math.pi * j / n) for j in range(n + 1)]
+             for d in range(30, top + 1, 30) if d < 180]
+    arcs = [[at(math.radians(top) * j / n, k * math.pi / 4) for j in range(n + 1)]
+            for k in range(8)]
+    return rings + arcs
+
+
+def _cyl_lines(xs, ys, zs):
+    """Both rims of _cyl_points plus nine lines joining them."""
+    pts = list(zip(xs, ys, zs))
+    m = len(pts) // 2
+    a, b = pts[:m], pts[m:]
+    return [a, b] + [[a[j], b[j]] for j in range(0, m, (m - 1) // 8)]
+
+
 def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24,
                     full: bool = False):
     """Translucent upper hemisphere (full=True: whole sphere) mesh at the given
@@ -316,7 +350,9 @@ def _add_hemisphere(fig, go, radius: float, name: str, n: int = 24,
             zs.append(radius * math.cos(u))
     fig.add_trace(go.Mesh3d(
         x=xs, y=ys, z=zs, alphahull=0, opacity=0.18,
-        color="#9aa0a6", name=name, showlegend=True, hoverinfo="name"))
+        color="#9aa0a6", name=name, legendgroup="wall " + name, showlegend=False,
+        hoverinfo="name"))
+    _add_outline(fig, go, _sphere_lines(radius, full), name)
 
 
 def _habitat_extent(spec, orbit: bool = False) -> tuple[float, float, float]:
@@ -341,8 +377,10 @@ def _add_hull(fig, go, xs, ys, zs, name: str, colour: str = "#9aa0a6",
               opacity: float = 0.18):
     """Translucent convex-hull mesh through the given points."""
     fig.add_trace(go.Mesh3d(x=xs, y=ys, z=zs, alphahull=0, opacity=opacity,
-                            color=colour, name=name, showlegend=True,
-                            hoverinfo="name"))
+                            color=colour, name=name, legendgroup="wall " + name,
+                            showlegend=False, hoverinfo="name"))
+    _add_outline(fig, go, _cyl_lines(xs, ys, zs), name,
+                 "#e3e7ec" if colour == "#9aa0a6" else colour)
 
 
 def _cyl_points(radius, z0, z1, n=48, half=False, axis_y=False):
