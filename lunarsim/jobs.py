@@ -106,7 +106,8 @@ class ConvergedResult:
 @dataclass
 class KernelOnlyResult:
     """Stands in for a Monte Carlo result when no Monte Carlo was run: a GCR job
-    whose wall is below the thin-wall crossover (dosimetry._gcr_thinwall_applies).
+    whose wall is below the thin-wall crossover (dosimetry._gcr_thinwall_applies),
+    or a solar-particle-event-only job at any wall thickness.
     There the headline is the precomputed thin-wall kernel fold and the SPE gate is
     the precomputed SPE fold; both read only the design, so the flood run that used
     to be launched first (5-10 min) was discarded unread (review 2026-12-08 #4).
@@ -132,12 +133,15 @@ class KernelOnlyResult:
 
 
 def kernel_only_applies(job: "Job") -> bool:
-    """True when a GCR job can be answered from the thin-wall kernel alone, with no
-    run-time Monte Carlo. LUNARSIM_THINWALL_MC=1 restores the old behaviour (flood run
+    """True when a job can be answered from precomputed kernels alone, with no run-time
+    Monte Carlo: any SPE-only job (assess_spe folds the event kernel at every depth and
+    reads nothing but the design), or a GCR job below the thin-wall crossover. LUNARSIM_THINWALL_MC=1 restores the old behaviour (flood run
     first) for diagnostics."""
     if os.environ.get("LUNARSIM_THINWALL_MC", "").strip() in ("1", "true", "yes"):
         return False
-    if not (job.combined or job.composition) or (job.spe is not None and not job.combined):
+    if job.spe is not None and not job.combined:
+        return True
+    if not (job.combined or job.composition):
         return False
     try:
         return bool(_gcr_thinwall_applies(

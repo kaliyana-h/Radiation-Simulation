@@ -429,6 +429,10 @@ DEFAULT_LAYERS = [{"m": "aluminium", "t": 6.0}, {"m": "regolith", "t": 300.0}]
 MAX_LAYERS = 8
 
 
+# Inner-radius slider range (m); a loaded design is clamped to it.
+INNER_R_MIN_M, INNER_R_MAX_M = 1.5, 8.0
+
+
 def _layers_from_components(mats, ids, thks, active=None):
     """Collect the live layer-row widgets into the wall stack (innermost first)
     as a list of {m, t(mm)} dicts. Pattern-matching ALL returns each property
@@ -442,11 +446,36 @@ def _layers_from_components(mats, ids, thks, active=None):
 
 
 def _num(x):
-    """Parse a thickness field (text input) to mm; blank/garbage -> 0.0."""
-    try:
-        return float(str(x).strip())
-    except (TypeError, ValueError):
+    """Parse a thickness field (text input) to mm; blank -> 0.0 (layer unused),
+    unreadable text -> nan so _layer_problem can say so instead of dropping it."""
+    t = "" if x is None else str(x).strip()
+    if not t:
         return 0.0
+    try:
+        return float(t)
+    except ValueError:
+        return float("nan")
+
+
+MAX_LAYER_MM = 5000.0
+
+
+def _layer_problem(layers, shape=None):
+    """Why this wall stack cannot be scored, as a user message, or None. The EVA suit
+    is a fixed preset, so its hidden layer fields are not checked."""
+    if shape == "eva":
+        return None
+    for i, L in enumerate(layers or [], 1):
+        t = L.get("t") or 0.0
+        if not math.isfinite(t):
+            return f"⚠ Layer {i}: the thickness is not a number (enter it in mm)"
+        if t < 0:
+            return f"⚠ Layer {i}: the thickness cannot be negative"
+        if t > MAX_LAYER_MM:
+            return f"⚠ Layer {i}: the thickness must be {MAX_LAYER_MM:,.0f} mm or less"
+    if not any((L.get("t") or 0.0) > 0 for L in layers or []):
+        return "⚠ Enter a wall thickness (mm) for at least one layer"
+    return None
 
 
 def spec_from_inputs(name, shape, inner_r_m, layers, length_m=None,
@@ -885,12 +914,26 @@ def _cross_buried(spec: HabitatSpec, dose=None) -> go.Figure:
     return fig
 
 
-def _spec_sig(spec: HabitatSpec) -> str:
-    """Identity of a design. A dose overlay is only drawn when its signature still
-    matches the design on screen, so editing the wall can never leave last run's
-    numbers sitting on a geometry they were not scored against."""
-    return (f"{spec.shape}|{spec.inner_radius_cm:.3f}|{spec.burial_depth_cm:.3f}|"
+def _spec_sig(spec: HabitatSpec, phi=None, orbit_block=None, horizon_deg=0.0) -> str:
+    """Identity of a design AND the conditions it was scored under (length, soil,
+    solar phase, location, horizon). A dose overlay is only drawn when its signature
+    still matches the screen, so no edit can leave last run's numbers sitting on a
+    case they were not scored for. The horizon is ignored in orbit and the soil is
+    unused there."""
+    where = ("surface" if orbit_block is None else f"orbit:{float(orbit_block):.4f}")
+    ground = ("" if orbit_block is not None
+              else f"{spec.regolith_site}|{float(horizon_deg or 0.0):g}")
+    return (f"{spec.shape}|{spec.inner_radius_cm:.3f}|{spec.effective_height_cm:.3f}|"
+            f"{spec.burial_depth_cm:.3f}|{where}|{ground}|"
+            f"{'' if phi is None else format(float(phi), 'g')}|"
             + ";".join(f"{w.material}:{w.thickness_cm:.4f}" for w in spec.walls))
+
+
+def _job_sig(job) -> str:
+    """_spec_sig of the design and conditions a job was actually run with."""
+    kw = _job_orbit_kw(job)
+    return _spec_sig(job.spec, getattr(job.tier, "phi_mv", None),
+                     kw["moon_block"] if kw else None, _job_horizon(job))
 
 
 def _annulus(ri, ro, colour, name):
@@ -1154,7 +1197,7 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
     # selected (its geometry and suit wall are fixed -- see _geo_controls_vis).
     html.Div(id="geo-controls", children=[
     slider_field("Inner radius (m)", "inner-r-val",
-                 dcc.Slider(id="inner-r", min=1.5, max=8.0, step=0.05, value=2.5,
+                 dcc.Slider(id="inner-r", min=INNER_R_MIN_M, max=INNER_R_MAX_M, step=0.05, value=2.5,
                             marks=_marks([2, 3, 4, 5, 6, 7, 8]), tooltip=None)),
     # Axial length — only meaningful for the two elongated shapes, so this field
     # is shown for cylinder/quonset and hidden for the dome (see _length_control).
@@ -1166,8 +1209,8 @@ sidebar = html.Div(style={"width": "270px", "minWidth": "270px", "padding": "22p
     # Regolith overburden above the ceiling — buried shape only (see _length_control).
     html.Div(id="burial-field", style={"display": "none"}, children=[
         slider_field("Burial depth (m of regolith)", "burial-val",
-                     dcc.Slider(id="burial-slider", min=0.0, max=5.0, step=0.1,
-                                value=1.0, marks=_marks([0, 1, 2, 3, 4, 5]),
+                     dcc.Slider(id="burial-slider", min=0.1, max=5.0, step=0.1,
+                                value=1.0, marks=_marks([0.1, 1, 2, 3, 4, 5]),
                                 tooltip=None))]),
 
     html.Div("Wall Layers", id="layers-title", style=SECTION),
@@ -1363,8 +1406,8 @@ gcr_panel = html.Div(id="panel-gcr", style={"display": "none"}, children=[
     html.Div(style=CARD, children=[
         html.P("Source: Matthiä et al. (2013) per-element GCR model, its "
                "modulation parameter W mapped from the selected solar potential φ, "
-               "sampled over the upper hemisphere (sky bands weighted by solid "
-               "angle) at the lunar surface and transported with FTFP_BERT_HP. "
+               "sampled over the upper hemisphere at the lunar surface, or the "
+               "whole sky in orbit (sky bands weighted by solid angle), and transported with FTFP_BERT_HP. "
                "(The legacy force-field / Usoskin-2005 LIS path is kept only as the "
                "'none' fallback.) The proton "
                "spectrum below is the reference; the scored run transports the "
@@ -1510,7 +1553,8 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None,
             _kv("SPE event", f"{spe.name} · sky {sky}"),
             hz,
             _kv("🔒 Gates", "career limit  +  30-day BFO limit"),
-            _kv("🔒 Statistics", "converged full run"),
+            _kv("🔒 Statistics", "converged Monte Carlo; thin walls use the "
+                "precomputed kernel"),
         ]
     else:
         short = "Mission dose vs the annual / career limits"
@@ -1520,7 +1564,8 @@ def _scenario_conditions(scenario, phi, spe_event, spe_sky=None, horizon=None,
             _kv("GCR field", gcr_field),
             hz,
             _kv("🔒 Mission", f"{SCORING_MISSION_DAYS} days"),
-            _kv("🔒 Statistics", "converged full run"),
+            _kv("🔒 Statistics", "converged Monte Carlo; thin walls use the "
+                "precomputed kernel"),
         ]
     return rows, _hover_note(short, note)
 
@@ -1687,7 +1732,7 @@ def _apply_station_preset(preset, mats_now):
     return note, shape, r, length, active, mats, thks
 
 
-# EVA / spacesuit designs carry a pressure-garment laminate (~0.5-1 g/cm^2). When a
+# EVA / spacesuit designs carry a pressure-garment laminate (the suit preset is ~0.28 g/cm^2). When a
 # suit-calibrated thin-wall kernel is shipped the design folds against it and gets a
 # CALIBRATED number (green banner); without one it falls back to the aluminium kernel
 # and is flagged indicative (amber). Returns a banner Div, or "" when no suit layer.
@@ -1704,7 +1749,7 @@ def _eva_warning(spec):
         "borderRadius": "8px", "padding": "10px 12px", "margin": "8px 0 0",
         "color": "#f0c469", "fontSize": "12px", "lineHeight": "1.5"}, children=[
         html.B("⚠ EVA / spacesuit regime — indicative only. "),
-        "A pressure-garment laminate is ~0.5–1 g/cm² — far below the tool's "
+        f"This suit wall is {spec.areal_density_gcm2():.2g} g/cm² — far below the tool's "
         "validated thick-shield regime, where the thin-wall kernel is aluminium-"
         "calibrated and the heavy-ion Monte Carlo is Bragg-limited. Use this to "
         "compare suit-vs-bare shielding qualitatively, not as a career dose to "
@@ -1725,26 +1770,28 @@ def _eva_warning(spec):
     Input("regolith-site", "value"),
     Input("phi-select", "value"),
     Input("orbit-select", "value"),
+    Input("horizon-select", "value"),
     State({"type": "layer-mat", "index": ALL}, "id"),
     State("active-rows", "data"))
 def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, phi,
-          orbit, ids, active):
+          orbit, horizon, ids, active):
     r_label = f"{float(inner_r or 2.5):.2f}"
     layers = _layers_from_components(mats, ids, thks, active)
-    if not any(L["t"] > 0 for L in layers):
-        # Every active layer's thickness is blank/zero (e.g. mid-edit). Don't
-        # fabricate a fake wall and show a misleading score -- say what's wrong.
-        return (no_update, no_update,
-                "⚠ Enter a wall thickness (mm) for at least one layer",
-                no_update, r_label, no_update)
+    problem = _layer_problem(layers, shape)
+    if problem:
+        # Blank/zero/unusable thickness (e.g. mid-edit). Don't fabricate a fake wall
+        # and show a misleading score -- say what's wrong.
+        return no_update, no_update, problem, no_update, r_label, no_update
     try:
         spec = spec_from_inputs("design", shape, inner_r, layers, length, burial, site)
         spec.validate()
     except Exception:
         return (no_update, no_update, no_update, no_update, r_label, no_update)
 
-    # Only overlay dose that was actually scored against THIS geometry.
-    dose = overlay if (overlay and overlay.get("sig") == _spec_sig(spec)) else None
+    # Only overlay dose that was actually scored for THIS design and setting.
+    sig = _spec_sig(spec, phi, _orbit_block(orbit), _horizon_deg(horizon))
+    dose = overlay if (overlay and overlay.get("sig") == sig) else None
+    stale = bool(overlay) and dose is None
     in_orbit = (_orbit_block(orbit) is not None
                 and spec.shape in ORBIT_SHAPE_LABELS)
     label = (ORBIT_SHAPE_LABELS if in_orbit else SHAPE_LABELS)[spec.shape]
@@ -1766,6 +1813,9 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
         subtitle = (f"Radiation protection score · {label} "
                     f"| {stack} · φ={int(round(float(phi)))} MV · "
                     f"{SCORING_MISSION_DAYS}-day {where}")
+    if stale:
+        subtitle = ("⚠ The doses shown are from the last run, before this change; "
+                    "press Evaluate to update them · " + subtitle)
 
     params = [
         _kv("Inner radius", f"{spec.inner_radius_cm / 100:.2f} m"),
@@ -1808,12 +1858,12 @@ def _live(shape, inner_r, mats, thks, view_mode, overlay, length, burial, site, 
     State("cascade-dir", "data"),
     State("horizon-select", "value"),
     State("orbit-select", "value"),
+    State("phi-select", "value"),
     prevent_initial_call=True)
 def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, burial, site,
-             cascade_dir, horizon=None, orbit=None):
-    spec = spec_from_inputs("habitat", shape, inner_r,
-                            _layers_from_components(mats, ids, thks, active),
-                            length, burial, site)
+             cascade_dir, horizon=None, orbit=None, phi=None):
+    layers = _layers_from_components(mats, ids, thks, active)
+    spec = spec_from_inputs("habitat", shape, inner_r, layers, length, burial, site)
     trigger = ctx.triggered_id
 
     if trigger == "cascade-colour":
@@ -1825,11 +1875,15 @@ def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, buri
         return _style_cascade(fig), cascade_dir, no_update
 
     # button: run a fresh headless cascade for this design
+    problem = _layer_problem(layers, shape)
+    if problem:
+        return no_update, no_update, html.Span(problem, style={"color": ACCENT})
     try:
         f = _orbit_block(orbit)
         html_path = run_cascade(spec, n_histories=100, colour_by=colour_by,
                                 horizon_deg=0.0 if f is not None else _horizon_deg(horizon),
-                                orbit=f is not None, moon_block=f or 0.0)
+                                orbit=f is not None, moon_block=f or 0.0,
+                                phi_mv=float(phi or 400))
     except Exception as exc:
         return no_update, no_update, html.Span(
             f"cascade failed: {str(exc)[-200:]}", style={"color": ACCENT})
@@ -1905,10 +1959,15 @@ def _style_cascade(fig):
 def _evaluate(n, shape, inner_r, mats, ids, thks, active, scenario, length, burial,
               site, phi, spe_event, spe_sky=None, horizon=None, orbit=None):
     layers = _layers_from_components(mats, ids, thks, active)
-    if not any(L["t"] > 0 for L in layers):
-        # No layer has a thickness -- refuse rather than score a fabricated wall.
-        return no_update, True, "⚠ Enter a wall thickness (mm) for at least one layer before evaluating."
+    problem = _layer_problem(layers, shape)
+    if problem:
+        # refuse rather than score a fabricated or silently shortened wall
+        return no_update, True, problem
     spec = spec_from_inputs("habitat", shape, inner_r, layers, length, burial, site)
+    try:
+        spec.validate()
+    except ValueError as exc:
+        return no_update, True, f"⚠ {exc}"
     # Run the scoring preset at the chosen solar-cycle modulation. phi rides on the
     # RunTier, which both the MC source generation (bridge -> make_source --phi) and
     # every dosimetry fold read, so one override keeps the whole chain consistent.
@@ -2041,11 +2100,40 @@ def _stats_line(job) -> str:
     """Report line describing what produced the numbers: MC statistics, or the
     kernel fold when no Monte Carlo ran (thin wall)."""
     if _kernel_only(job):
-        return ("- Engine: precomputed thin-wall kernel fold (Monte Carlo transport "
+        what = "event" if _spe_only(job) else "thin-wall"
+        return (f"- Engine: precomputed {what} kernel fold (Monte Carlo transport "
                 "done offline; no run-time Monte Carlo)")
     r = job.result
+    tail = (" (stopped early by the user, before the convergence target)"
+            if _stopped_early(job) else "")
     return (f"- Statistics: {r.n_batches} batches, "
-            f"{r.total_primaries:,} primaries, {r.wall_seconds:.0f}s")
+            f"{r.total_primaries:,} primaries, {r.wall_seconds:.0f}s{tail}")
+
+
+def _spe_only(job) -> bool:
+    return (getattr(job, "spe", None) is not None
+            and not getattr(job, "combined", False))
+
+
+def _stopped_early(job) -> bool:
+    """Cancelled after at least one good batch: the dose is real but the run did not
+    reach its convergence target."""
+    return (getattr(job, "status", None) == JobStatus.DONE
+            and getattr(job, "_cancel", False) is True and not _kernel_only(job))
+
+
+def _no_dose(bar, status, msg):
+    """_poll outputs for a run that ended without a dose: blank the cards, report and
+    overlay so an earlier design's numbers cannot be read as this run's."""
+    return bar, status, PLACEHOLDER_METRICS, [msg], True, None, None
+
+
+def _spe_fold_or_error(result, scenario):
+    """(assessment, None) or (None, why) when the event kernel cannot be read."""
+    try:
+        return assess_spe(result, scenario, skin=False), None    # headline = BFO
+    except (OSError, ValueError, KeyError) as exc:
+        return None, f"The solar-event kernel could not be used: {str(exc)[-200:]}"
 
 
 @app.callback(
@@ -2066,7 +2154,8 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         # Jobs live in the GUI process's memory: a service restart drops them
         # (and stops their Monte Carlo). Say so instead of freezing the tab.
         return (no_update, f"[lost] run {jid} is no longer on the server — the GUI "
-                "was restarted while it ran. Press Run to start it again.",
+                "was restarted while it ran. Press Evaluate protection to start it "
+                "again.",
                 no_update, no_update, True, no_update, no_update)
     job = _job_with_selected_spe(job, spe_event, spe_sky)
 
@@ -2081,10 +2170,13 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     label = ("EVA suit" if any(w.material in SUIT_MATERIALS for w in job.spec.walls)
              else job.spec.name)
     if _kernel_only(job):
-        status = (f"[{job.status.value}] {kind} · {label} — thin wall: precomputed "
-                  f"kernel fold, no Monte Carlo needed — {job.elapsed:.1f}s")
+        basis = ("precomputed event kernel fold" if _spe_only(job)
+                 else "thin wall: precomputed kernel fold")
+        status = (f"[{job.status.value}] {kind} · {label} — {basis}, "
+                  f"no Monte Carlo needed — {job.elapsed:.1f}s")
     else:
-        status = (f"[{job.status.value}] {kind} · {label} — batch "
+        state = "stopped early" if _stopped_early(job) else job.status.value
+        status = (f"[{state}] {kind} · {label} — batch "
                   f"{job.batches_done}/{cap}{err} — {job.elapsed:.0f}s")
 
     terminal = job.status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.CANCELLED)
@@ -2094,7 +2186,7 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     if job.status != JobStatus.DONE or not (job.result and job.result.ok):
         msg = html.Div(f"Run {job.status.value}: {(job.error or '')[-300:]}",
                        style={"color": ACCENT, "fontSize": "13px"})
-        return bar, status, no_update, [msg], True, no_update, no_update
+        return _no_dose(bar, status, msg)
 
     # --- combined branch: BOTH gates from one run, stacked, never summed ----
     if job.combined:
@@ -2102,12 +2194,12 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         # kernel; it reads only .spec, so the GCR composition result feeds it
         # (there is no separate SPE MC in a combined job any more). It is the
         # binding Gate 2 dose and is needed whichever way Gate 1 resolves.
-        a_spe = assess_spe(job.result, job.spe, skin=False)  # headline = BFO (binding)
+        a_spe, why = _spe_fold_or_error(job.result, job.spe)   # headline = BFO (binding)
         if a_spe is None:
-            msg = html.Div("Combined run finished but the SPE gate produced no "
-                           "usable dose. Try more batches.",
+            msg = html.Div(why or "Combined run finished but the solar-event fold gave "
+                           "no dose for this design. Please report it.",
                            style={"color": ACCENT, "fontSize": "13px"})
-            return bar, status, no_update, [msg], True, no_update, no_update
+            return _no_dose(bar, status, msg)
 
         # Gate 1: below the ~19 g/cm2 crossover the flood normalisation over-counts
         # wall-bred secondaries, so serve the phantom-matched thin-wall kernel fold
@@ -2125,12 +2217,12 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
             g1_metrics = _thinwall_metric_cards(a_tw, job, calibrated)
             g1_analysis = _thinwall_analysis_body(a_tw, job, calibrated)
             g1_gcr = (None, a_tw, None)
-            g1_overlay_skin, g1_phantom = a_tw.annual_msv, None
+            g1_skin, g1_phan = None, a_tw.annual_msv   # E: the body, not the lining
         elif _kernel_only(job):
             msg = html.Div("The thin-wall kernel fold returned no dose for this "
                            "design. Please report it.",
                            style={"color": ACCENT, "fontSize": "13px"})
-            return bar, status, no_update, [msg], True, no_update, no_update
+            return _no_dose(bar, status, msg)
         else:
             a = _assess(job.result, skin=False)       # central phantom (noisy)
             a_skin = _assess(job.result, skin=True)   # habitat-wide lining, ICRP-60 Q
@@ -2141,7 +2233,7 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
                                "usable dose — a wall-lining scorer recorded no "
                                "signal. Try more batches.",
                                style={"color": ACCENT, "fontSize": "13px"})
-                return bar, status, no_update, [msg], True, no_update, no_update
+                return _no_dose(bar, status, msg)
             calibrated = None
             s = primary.summary("career")
             g1_metrics = _metric_cards(a, a_skin, s, job, a_skin_nasa=a_skin_nasa)
@@ -2151,7 +2243,7 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
             # NASA cross-check — otherwise the number annotated on the cross-section
             # would not match the headline protection score card.
             head = a_skin if a_skin is not None else a
-            g1_overlay_skin, g1_phantom = head.annual_msv, a
+            g1_skin, g1_phan = head.annual_msv, (a.annual_msv if a else None)
 
         g1_title = ("Gate 1 · Chronic GCR field (rate while suited)"
                     if _is_suit(job.spec) else "Gate 1 · Chronic GCR field (annual)")
@@ -2167,28 +2259,29 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         report = _report_text(job, gcr=g1_gcr, spe=a_spe, thinwall=calibrated)
         # Overlay the chronic GCR field: it is the annual number the geometry is
         # mainly judged on, and the two gates are never summed.
-        overlay = {"sig": _spec_sig(job.spec), "skin": g1_overlay_skin,
-                   "phantom": g1_phantom.annual_msv if g1_phantom else None,
-                   "unit": "mSv/yr", "scenario": "GCR annual"}
+        overlay = {"sig": _job_sig(job), "skin": g1_skin, "phantom": g1_phan,
+                   "unit": "mSv/yr",
+                   "scenario": ("GCR annual" if a_tw is None
+                                else "GCR annual effective dose (body)")}
         if a_tw is not None and _is_suit(job.spec):
-            overlay.update(skin=_per_hour_msv(a_tw), unit="mSv/h",
-                           scenario="GCR rate while suited")
+            overlay.update(phantom=_per_hour_msv(a_tw), unit="mSv/h",
+                           scenario="GCR effective dose rate while suited")
         return (bar, status, metrics, analysis, True, report, overlay)
 
     # --- acute SPE branch: a single event dose vs the 30-day limit ----------
     if job.spe is not None:
-        a_spe = assess_spe(job.result, job.spe, skin=False)  # headline = BFO (binding)
+        a_spe, why = _spe_fold_or_error(job.result, job.spe)   # headline = BFO (binding)
         if a_spe is None:
-            msg = html.Div("Event run finished but produced no usable dose — the "
-                           "wall-lining scorer recorded no signal. Try more batches.",
+            msg = html.Div(why or "The solar-event fold gave no dose for this design. "
+                           "Please report it.",
                            style={"color": ACCENT, "fontSize": "13px"})
-            return bar, status, no_update, [msg], True, no_update, no_update
+            return _no_dose(bar, status, msg)
         report = _report_text(job, spe=a_spe)
         # SPE scores the lining only; there is no phantom event dose to show.
         # the lining position shows the SKIN dose; the BFO headline is on the card
-        spe_overlay = {"sig": _spec_sig(job.spec), "skin": a_spe.skin_mgy_eq,
+        spe_overlay = {"sig": _job_sig(job), "skin": a_spe.skin_mgy_eq,
                        "phantom": None, "unit": "mGy-Eq/event",
-                       "scenario": "worst-case SPE"}
+                       "scenario": f"{a_spe.scenario_name} · skin, body average"}
         return (bar, status, _spe_metric_cards(a_spe, job),
                 _spe_analysis_body(a_spe, job), True, report, spe_overlay)
 
@@ -2205,13 +2298,13 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         if a_tw is not None:
             calibrated = _gcr_thinwall_calibrated(job.spec, orbit=_job_is_orbit(job))
             report = _report_text(job, gcr=(None, a_tw, None), thinwall=calibrated)
-            overlay = ({"sig": _spec_sig(job.spec), "skin": _per_hour_msv(a_tw),
-                        "phantom": None, "unit": "mSv/h",
-                        "scenario": "GCR rate while suited"}
+            overlay = ({"sig": _job_sig(job), "skin": None,
+                        "phantom": _per_hour_msv(a_tw), "unit": "mSv/h",
+                        "scenario": "GCR effective dose rate while suited"}
                        if _is_suit(job.spec) else
-                       {"sig": _spec_sig(job.spec), "skin": a_tw.annual_msv,
-                        "phantom": None, "unit": "mSv/yr",
-                        "scenario": "GCR annual (thin-wall)"})
+                       {"sig": _job_sig(job), "skin": None,
+                        "phantom": a_tw.annual_msv, "unit": "mSv/yr",
+                        "scenario": "GCR annual effective dose (body)"})
             return (bar, status, _thinwall_metric_cards(a_tw, job, calibrated),
                     _thinwall_analysis_body(a_tw, job, calibrated), True, report, overlay)
 
@@ -2219,7 +2312,7 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         msg = html.Div("The thin-wall kernel fold returned no dose for this design. "
                        "Please report it.",
                        style={"color": ACCENT, "fontSize": "13px"})
-        return bar, status, no_update, [msg], True, no_update, no_update
+        return _no_dose(bar, status, msg)
     a = _assess(job.result, skin=False)       # central phantom (noisy point dose)
     a_skin = _assess(job.result, skin=True)   # habitat-wide lining, ICRP-60 Q (headline)
     a_skin_nasa = _assess(job.result, skin=True, qf="nasa")  # NASA Q lining (cross-check)
@@ -2228,7 +2321,7 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
         msg = html.Div("Run finished but produced no usable dose — no scorer "
                        "recorded any signal. Try more batches or a thinner design.",
                        style={"color": ACCENT, "fontSize": "13px"})
-        return bar, status, no_update, [msg], True, no_update, no_update
+        return _no_dose(bar, status, msg)
     s = primary.summary("career")
     report = _report_text(job, gcr=(a, a_skin, a_skin_nasa))
     # Overlay the ICRP-60 headline (a_skin) at the skin location so the cross-section
@@ -2236,13 +2329,13 @@ def _poll(_n, spe_event=None, spe_sky=None, jid=None):
     head = a_skin if a_skin is not None else a
     return (bar, status, _metric_cards(a, a_skin, s, job, a_skin_nasa=a_skin_nasa),
             _analysis_body(a, a_skin, s, job, a_skin_nasa=a_skin_nasa), True, report,
-            _overlay(job.spec, head, a, "mSv/yr", "GCR annual"))
+            _overlay(job, head, a, "mSv/yr", "GCR annual"))
 
 
-def _overlay(spec, a_skin, a_phantom, unit, scenario):
+def _overlay(job, a_skin, a_phantom, unit, scenario):
     """Package the two scored doses for the cross-section, tagged with the design
     they were scored against."""
-    return {"sig": _spec_sig(spec),
+    return {"sig": _job_sig(job),
             "skin": a_skin.annual_msv if a_skin else None,
             "phantom": a_phantom.annual_msv if a_phantom else None,
             "unit": unit, "scenario": scenario}
@@ -2792,18 +2885,21 @@ _HORIZON_KERNEL_NOTE = ("Site horizon on the thin-wall kernel: the dose is scale
                         "tested on the kernel itself.")
 
 
+# Reached only if a kernel without its own floor probe is installed (every shipped
+# material kernel is "measured").
+_FLOOR_TRANSFER_NOTE = ("Ground albedo on this wall is indicative: the regolith "
+                        "backscatter lift was measured for aluminium walls and "
+                        "transferred to this material.")
+
 _FLOOR_METHOD_NOTE = {
     "measured": ("The kernel includes the lunar ground: albedo from a regolith floor "
                  "under the shell, measured with and without the floor and applied "
-                 "node by node (+8–18% on E for 0–20 g/cm² Al)."),
+                 "node by node (+11–18% on E for 0–20 g/cm² Al at solar "
+                 "minimum)."),
     "transferred": ("The ground albedo lift was measured for aluminium and "
                     "transferred to this material (indicative)."),
     None: "The kernel has no regolith floor (no ground albedo).",
 }
-_FLOOR_TRANSFER_NOTE = ("Ground albedo on this wall is indicative: the regolith "
-                        "backscatter lift (+10–18% on E) was measured for aluminium "
-                        "walls and transferred to this material; its own floor probe "
-                        "has not run yet.")
 
 
 def _thinwall_size_note(calibrated, horizon_deg=0.0, floor_lift=None, orbit_note=None):
@@ -2967,7 +3063,9 @@ def _thinwall_metric_cards(a, job, calibrated):
     if _is_suit(job.spec):
         return _suit_metric_cards(a, job, calibrated)
     rel_txt = _gcr_pm(a.rel_err, a, brief=True)
-    banner = _footprint_banner(job.spec)
+    # No footprint banner: the kernel fold uses no illuminated spot, so a large
+    # thin-walled module loses no flux.
+    banner = None
     # The regime is explained in the Analysis footnote, so the card stays clean.
     # Only an uncalibrated wall gets a note here (the amber "indicative" caveat).
     size_note = _brief(_thinwall_size_note(calibrated, _job_horizon(job),
@@ -3068,6 +3166,9 @@ def _spe_score_card(a):
             html.Span(f"{a.unit} / event{rel}", style={"color": INK, "fontSize": "14px"})]),
         html.Div(verdict_line, style={
             "color": colour, "fontSize": "12px", "fontWeight": 700, "marginTop": "10px"}),
+        *([html.Div("⚠ indicative ⓘ", title=a.validity_note, style={
+            "color": "#d29922", "fontSize": "11px", "marginTop": "4px"})]
+          if a.calibrated and a.material_indicative else []),
         # Skin and effective-dose detail lives in the Dose Analysis tab; the card
         # only keeps a skin line when the skin dose is OVER its 30-day limit.
         *_spe_skin_card_lines(a),
@@ -3092,10 +3193,15 @@ def _spe_skin_card_lines(a):
         return []
     lim = DOSE_LIMITS_MSV["nasa_30day_skin"]
     frac = a.skin_fraction_of_limit()
-    if frac is None or frac <= 1.0:
+    # In orbit (and other flagged cases) the most-exposed value is a lower bound, so
+    # "within the limit" is not established close to it: say so from 80% up.
+    near = bool(getattr(a, "skin_max_lower_bound", False))
+    if frac is None or frac <= (0.8 if near else 1.0):
         return []                     # within the limit: detail in Dose Analysis only
     warn = "⚠ "
     st = {"color": MUTED, "fontSize": "11px", "marginTop": "4px"}
+    tail = (" (lower bound: the true value may exceed the limit)"
+            if near and frac <= 1.0 else "")
     if a.skin_max_mgy_eq is None:
         note, loud = _spe_skin_note(a)
         return [html.Div(f"{warn}skin, body average {a.skin_mgy_eq:.0f} mGy-Eq · "
@@ -3105,7 +3211,7 @@ def _spe_skin_card_lines(a):
     ge = _skin_ge(a)
     return [
         html.Div(f"{warn}{SKIN_MAX_LABEL.lower()} {ge}{a.skin_max_mgy_eq:.0f} mGy-Eq · "
-                 f"{ge}{frac * 100:.0f}% of the {lim:.0f} mGy-Eq 30-day skin limit ⓘ",
+                 f"{ge}{frac * 100:.0f}% of the {lim:.0f} mGy-Eq 30-day skin limit{tail} ⓘ",
                  title=SKIN_MAX_TOOLTIP,
                  style=dict(st, color=(ACCENT if warn else MUTED))),
         html.Div(f"skin, body average {a.skin_mgy_eq:.0f} mGy-Eq",
@@ -3180,17 +3286,20 @@ def _spe_analysis_body(a, job):
                  "30-day blood-forming-organ limit, not an annual rate. Behind shielding "
                  "a direct phantom MC is rare-tail-starved, so the dose is instead "
                  "folded from the event's proton spectrum against a precomputed "
-                 "depth-resolved response kernel R(E, depth) (229 proton energies "
-                 "10 MeV–20 GeV, 0–200 g/cm² aluminium, per-organ NASA/ICRP quality "
-                 "factors baked in), interpolated to this wall's areal density. BFO is "
+                 "depth-resolved response kernel R(E, depth) (proton energies "
+                 "10 MeV–20 GeV, per-organ NASA/ICRP quality factors baked in), "
+                 "interpolated to this wall's areal density. Aluminium, polyethylene "
+                 "and water have their own kernels to 200 g/cm² and the EVA suit its "
+                 "own to 2 g/cm². BFO is "
                  "the 3–6 cm shell (holds NASA's 5 cm point) as RBE 1.5 × absorbed "
                  "dose in mGy-Eq, the unit of the NASA-STD-3001 limit; skin is the "
                  "surface shell; the effective dose weights all five shells. An isotropic event "
                  "reaches the surface from half the sky (fraction 0.5); 'beamed' folds "
                  "the full free-space fluence (1.0) as an upper bound. "
-                 "Limits of this estimate: the kernel is an aluminium shell in vacuum "
-                 "(no regolith floor albedo), so other materials are scaled as "
-                 "aluminium-equivalent; walls thicker than 200 g/cm² get no verdict; "
+                 "Limits of this estimate: each kernel is a shell in vacuum "
+                 "(no regolith floor albedo); a wall with no kernel of its own (less "
+                 "than 80% of the column in one kernel material) is folded on the "
+                 "aluminium kernel; walls thicker than 200 g/cm² get no verdict; "
                  "event spectra are the Koldobskiy et al. 2021 neutron-monitor + "
                  "spacecraft Band fits to each event's GLEs, quoted to 13–27% and "
                  "reconstructed above 30 MeV only; below that the fit is extrapolated "
@@ -3206,16 +3315,19 @@ def _spe_analysis_body(a, job):
                  "ICRP reference phantoms (Matthiä, Berger & Reitz 2013). Rebuilding "
                  "the kernel in a 20 cm phantom with organs at ICRP depths changes "
                  "the effective dose by ×0.84–1.10, BFO by ×0.80–0.92 and skin by "
-                 "×0.87–0.98, so this is a measured ~10–20% spread, not a bias. "
+                 "×0.87–0.98, so the 15 cm phantom used here reads "
+                 "up to ~20% high for BFO and skin and between 10% low and 20% high "
+                 "for the effective dose. "
                  "The BFO tracks NASA's CAM model (Bier et al. 1998) and sits inside "
                  "the JAXA–NASA–RSA spread (Shavers et al. 2024). The skin limit "
                  "is judged on the most-exposed skin: the 50–100 µm layer on the top "
                  "30° of the body, transported as a ratio to the whole-body 0–5 mm "
-                 "average (×1.7–3.3 on Al walls, ×4–8 in the EVA suit; NASA/RSA "
+                 "average (×1.6–6.3 on Al walls depending on event and depth, "
+                 "largest behind thin walls; NASA/RSA "
                  "point skin, Shavers 2024, sits at ×2.7 / ×2.0 for Oct-89 at 5 / "
                  "20 g/cm², a check only). The body average (≈ JAXA organ skin) is "
-                 "shown alongside. On poly walls the most-exposed factor is not "
-                 "measured and the body average is shown. Not in the ±: the missing "
+                 "shown alongside. Water walls borrow the factor measured for "
+                 "polyethylene; where no factor exists the body average is shown. Not in the ±: the missing "
                  "regolith floor albedo, phantom size, and the sky-fraction choice "
                  "above.",
                  style={"color": MUTED, "fontSize": "10px",
@@ -3447,12 +3559,39 @@ def _report_text(job, gcr=None, spe=None, thinwall=None) -> str:
     State("length-slider", "value"),
     State("burial-slider", "value"),
     State("regolith-site", "value"),
+    State("phi-select", "value"), State("orbit-select", "value"),
+    State("horizon-select", "value"), State("spe-select", "value"),
+    State("spe-sky", "value"), State("scenario", "value"),
     prevent_initial_call=True)
-def _save_design(n, shape, inner_r, mats, ids, thks, active, length, burial, site):
-    spec = spec_from_inputs("habitat", shape, inner_r,
-                            _layers_from_components(mats, ids, thks, active),
-                            length, burial, site)
-    return dict(content=spec.to_json(), filename=f"{spec.name}.json")
+def _save_design(n, shape, inner_r, mats, ids, thks, active, length, burial, site,
+                 phi=None, orbit=None, horizon=None, spe=None, sky=None, scenario=None):
+    layers = _layers_from_components(mats, ids, thks, active)
+    if _layer_problem(layers, shape):
+        return no_update              # an unusable wall must not be saved as another
+    spec = spec_from_inputs("habitat", shape, inner_r, layers, length, burial, site)
+    data = spec.to_dict()
+    # Evaluation settings ride along; HabitatSpec.from_dict ignores the extra key.
+    data["gui"] = dict(preset="eva" if shape == "eva" else None, phi=phi, orbit=orbit,
+                       horizon=horizon, spe=spe, sky=sky, scenario=scenario)
+    return dict(content=json.dumps(data, indent=2), filename=f"{spec.name}.json")
+
+
+# saved key -> the values its selector accepts
+_SETTING_CHOICES = {
+    "phi": lambda: [p[0] for p in PHI_PRESETS],
+    "orbit": lambda: [p[0] for p in ORBIT_PRESETS],
+    "horizon": lambda: [p[0] for p in HORIZON_PRESETS],
+    "spe": lambda: [p[0] for p in SPE_PRESETS],
+    "sky": lambda: [p[0] for p in SPE_SKY_PRESETS],
+    "scenario": lambda: ["gcr", "spe", "both"],
+}
+
+
+def _loaded_settings(gui: dict) -> list:
+    """Selector values from a design file; missing or unknown ones leave the
+    current selection alone."""
+    return [gui[k] if gui.get(k) in ok() else no_update
+            for k, ok in _SETTING_CHOICES.items()]
 
 
 @app.callback(
@@ -3489,19 +3628,25 @@ def _regolith_example(site):
     Output({"type": "layer-mat", "index": ALL}, "value"),
     Output({"type": "layer-thk", "index": ALL}, "value"),
     Output("design-file-note", "children"),
+    Output("phi-select", "value"), Output("orbit-select", "value"),
+    Output("horizon-select", "value"), Output("spe-select", "value"),
+    Output("spe-sky", "value"), Output("scenario", "value"),
     Input("load-design", "contents"),
     prevent_initial_call=True)
 def _load_design(contents):
     if not contents:
-        return (no_update,) * 9
+        return (no_update,) * 15
     try:
         _, b64 = contents.split(",", 1)
         text = base64.b64decode(b64).decode("utf-8")
         spec = HabitatSpec.from_json(text)
+        gui = json.loads(text).get("gui")
+        gui = gui if isinstance(gui, dict) else {}
     except Exception as exc:
         return (no_update, no_update, no_update, no_update, no_update, no_update,
                 no_update, no_update,
-                html.Span(f"Load failed: {str(exc)[-120:]}", style={"color": ACCENT}))
+                html.Span(f"Load failed: {str(exc)[-120:]}", style={"color": ACCENT}),
+                *[no_update] * 6)
 
     walls = spec.walls[:MAX_LAYERS]
     mats = [(walls[i].material if i < len(walls) else "aluminium")
@@ -3515,10 +3660,31 @@ def _load_design(contents):
     length = max(2.0, min(12.0, spec.effective_height_cm / 100.0))
     # Reflect the loaded overburden on the burial slider (clamped to its range);
     # the field itself stays hidden for a non-buried shape.
-    burial = max(0.5, min(5.0, spec.burial_depth_cm / 100.0))
-    note = html.Span(f"Loaded '{spec.name}'.", style={"color": "#3fb950"})
-    return (spec.shape, spec.inner_radius_cm / 100.0, length, burial,
-            spec.regolith_site, active, mats, thks, note)
+    burial = max(0.1, min(5.0, spec.burial_depth_cm / 100.0))
+    radius = max(INNER_R_MIN_M, min(INNER_R_MAX_M, spec.inner_radius_cm / 100.0))
+    eva = gui.get("preset") == "eva"
+    changed = []
+    if not eva:
+        if abs(radius * 100 - spec.inner_radius_cm) > 0.5:
+            changed.append(f"radius {spec.inner_radius_cm / 100:g} → {radius:g} m")
+        if spec.shape != "dome" and abs(length * 100 - spec.effective_height_cm) > 0.5:
+            changed.append(f"length {spec.effective_height_cm / 100:g} → {length:g} m")
+        if spec.shape == "buried" and abs(burial * 100 - spec.burial_depth_cm) > 0.5:
+            changed.append(f"burial {spec.burial_depth_cm / 100:g} → {burial:g} m")
+        if len(spec.walls) > MAX_LAYERS:
+            changed.append(f"only the inner {MAX_LAYERS} of {len(spec.walls)} "
+                           "layers kept")
+    if changed:
+        note = html.Span(f"⚠ Loaded '{spec.name}' with changes to fit the editor: "
+                         + "; ".join(changed) + ".", style={"color": "#d29922"})
+    else:
+        note = html.Span(f"Loaded '{spec.name}'.", style={"color": "#3fb950"})
+    # A design file without a saved location is a surface design; a surface-only
+    # shape must not land in an orbit session that does not offer it.
+    if "orbit" not in gui and spec.shape not in ORBIT_SHAPE_LABELS:
+        gui = dict(gui, orbit="surface")
+    return ("eva" if eva else spec.shape, radius, length, burial,
+            spec.regolith_site, active, mats, thks, note, *_loaded_settings(gui))
 
 
 def main_entry():

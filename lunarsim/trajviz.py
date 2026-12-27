@@ -606,6 +606,9 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
     return param_file
 
 
+CASCADE_TIMEOUT_S = 900
+
+
 def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.0,
                 seed: int = 1, open_html: bool = False,
                 colour_by: str = "family", show: str = "all",
@@ -626,8 +629,13 @@ def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.
                                    moon_block=moon_block)
 
     env = dict(os.environ, TOPAS_G4_DATA_DIR=G4)
-    proc = subprocess.run([str(TOPAS_BIN), param_file.name], cwd=run_dir,
-                          env=env, capture_output=True, text=True)
+    try:
+        proc = subprocess.run([str(TOPAS_BIN), param_file.name], cwd=run_dir,
+                              env=env, capture_output=True, text=True,
+                              timeout=CASCADE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("the cascade run was stopped after "
+                           f"{CASCADE_TIMEOUT_S // 60} minutes") from None
     if proc.returncode != 0:
         tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-20:])
         raise RuntimeError(f"TOPAS cascade run failed (rc={proc.returncode}):\n{tail}")

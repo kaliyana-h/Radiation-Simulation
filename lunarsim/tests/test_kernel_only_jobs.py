@@ -110,7 +110,8 @@ class KernelOnlyRun(unittest.TestCase):
         self.assertIn("Gate 2", report)
         self.assertIn("kernel fold", report)
         self.assertNotIn("Statistics:", report)
-        self.assertGreater(overlay["skin"], 0)
+        self.assertGreater(overlay["phantom"], 0)
+        self.assertIsNone(overlay["skin"])
 
 
 if __name__ == "__main__":

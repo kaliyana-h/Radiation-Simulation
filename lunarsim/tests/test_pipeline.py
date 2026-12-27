@@ -1415,8 +1415,9 @@ class TestCombinedThinWallRender(unittest.TestCase):
         # 2026-11-05 20 GeV/n tail promotion; 227.6 pre-tail, = the
         # accuracy_vs_depth kernel column @2.03; was 295.4 under the lumped
         # rigidity kernel, 342.6 before that -- see the anchor test above)
-        self.assertAlmostEqual(overlay["skin"], 275.0, delta=1.0)
-        self.assertLess(overlay["skin"], 400.0)          # not the ~3500 flood number
+        self.assertAlmostEqual(overlay["phantom"], 275.0, delta=1.0)
+        self.assertIsNone(overlay["skin"])       # E belongs to the body, not the wall
+        self.assertLess(overlay["phantom"], 400.0)          # not the ~3500 flood number
         self.assertIn("thin-wall", report)               # regime is labelled
         self.assertIn("ICRP-60 Q(L)", report)            # folded on ICRP Q, not NASA
         self.assertIn("Gate 2", report)                  # SPE gate still present

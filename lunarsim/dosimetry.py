@@ -181,13 +181,14 @@ def phi_rel_err_flood(phi_MV: float = GCR_CALIB_PHI_MV,
 
 
 def phi_rel_err_kernel(spec, phi_MV: float = GCR_CALIB_PHI_MV,
-                       sigma_MV: float = PHI_SIGMA_MV) -> Optional[float]:
+                       sigma_MV: float = PHI_SIGMA_MV,
+                       orbit: bool = False) -> Optional[float]:
     """Relative effective-dose error from a 1-sigma phi error, thin-wall kernel:
     exact refold at phi +/- sigma, half the spread over the central value. (The
     horizon factor cancels.) The Matthiae W is integer-valued and floors at 0, so
     the lower side of phi 400 is clipped near the deepest-minimum W -- the half
     spread then reflects that physical floor. None if the fold has no dose."""
-    e = [fold_gcr_thinwall(spec, p)["E_sv_s"]
+    e = [fold_gcr_thinwall(spec, p, vacuum=orbit)["E_sv_s"]
          for p in (phi_MV, max(phi_MV - sigma_MV, 0.0), phi_MV + sigma_MV)]
     if e[0] <= 0:
         return None
@@ -1351,6 +1352,13 @@ def _gcr_kernel_grid(material: str) -> tuple:
     return float(min(g)), float(max(g))
 
 
+def _in_grid(ad: float, lo: float, hi: float) -> bool:
+    """lo <= ad <= hi, allowing for rounding in thickness x density (a 200 g/cm2
+    wall can sum to 200.00000000000003)."""
+    tol = 1e-9 * max(abs(hi), 1.0)
+    return lo - tol <= ad <= hi + tol
+
+
 def _gcr_calibration_material(spec) -> str:
     """Which thin-wall kernel this design folds against. A material kernel (the suit
     laminate, polyethylene) is used only when it is shipped, its family makes up
@@ -1370,7 +1378,7 @@ def _gcr_calibration_material(spec) -> str:
         if _column_family_fraction(spec, family) < GCR_MATERIAL_MIN_FRACTION:
             continue
         lo, hi = _gcr_kernel_grid(material)
-        if lo <= ad <= hi:
+        if _in_grid(ad, lo, hi):
             return material
     return "aluminium"
 
@@ -1493,9 +1501,8 @@ def fold_gcr_thinwall(spec, phi_MV: float = 400.0, material: Optional[str] = Non
     anchors. Interpolation is geometric in log(areal density) — dose falls off with
     shielding as a power law, so a log-log fit tracks the physics far better than a
     straight line. It does NOT make the hand-off to the flood seamless: the measured
-    kernel->flood step at the ~19 g/cm2 gate is ~1.2x (1.221: flood re-measured 2026-11-16
-    after the phi->W/spectrum-grid fixes, kernel after the 2026-12-08 20 g/cm2 anchor;
-    headline_context.GATE_STEP, areal_density_confidence). (Zero-valued endpoints, e.g. a penetration-gated node,
+    kernel->flood step at the ~19 g/cm2 gate is ~1.09x (headline_context.GATE_STEP,
+    1.092: floor-lifted kernel 207.9 -> flood ~227 mSv/yr at CAL 1.0; see areal_density_confidence). (Zero-valued endpoints, e.g. a penetration-gated node,
     fall back to linear.) Below the thinnest / above the thickest anchor it clamps to
     the end anchor (the regime gate keeps callers inside the measured band). Returns
     the whole-body effective absorbed rate (Gy/s), effective dose-eq rate (Sv/s) and
@@ -1637,24 +1644,13 @@ def areal_density_confidence(ad_gcm2: float, orbit: bool = False) -> dict:
                        (The pre-2026-10-27 "~1.1x OLTARIS" agreement came from a
                        compensating pin+heavy-ion pair, now removed.)
       * ad <= 12    -> MEDIUM: thin-wall kernel regime. 2026-12-14 floor lift:
-                       E@10 197.9 -> 230.4 = ~1.0x OLTARIS-Al (was OPTIMISTIC,
-                       (per-element kernel E ~198 mSv/yr = ~0.87x of OLTARIS-Al
-                       ~228 at 10 g/cm^2, after the 2026-11-05 20 GeV/n tail
-                       promotion; may under-warn -- superseded by the floor lift).
+                       E@10 197.9 -> 230.4 = ~1.0x OLTARIS-Al (OLTARIS-Al
+                       ~228 at 10 g/cm^2; 0.87x before the lift).
       * 12 < ad < 40 -> LOW: straddles the 19 g/cm^2 kernel/flood handoff. The
-                       kernel side is measured (E 176.5 = ~0.8x OLTARIS at the
-                       gate after the tail promotion; <Q> 2.16 continuous with OLTARIS deep, paper.
-                       crossover_coherence). Flood side MEASURED on the PC
-                       2026-11-03 (paper/accuracy_flood_sweep.py, 750 cm Al dome,
-                       full composition): skin 218.4 mSv/yr = 0.96x OLTARIS,
-                       phantom 203.6 +/-12% = 0.89x. So crossing the gate the
-                       headline steps UP ~1.2x (GATE_STEP), from an optimistic
-                       kernel to a near-OLTARIS flood. Flood re-measured
-                       2026-11-16 after the phi->W and spectrum-grid fixes: skin
-                       215.5 (19) / 206.3 (54) mSv/yr; the kernel at phi=400 is
-                       unchanged by those fixes. Step 1.221 since the 2026-12-08
-                       20 g/cm2 kernel anchor (E 184.3->176.5; the 10->50 chord
-                       read high at the gate). (The old "kernel 0.52x vs flood 2.6x,
+                       kernel side is measured (floor-lifted 2026-12-14, E 207.9
+                       mSv/yr at 19 g/cm^2) and the flood skin headline is ~227
+                       there at CAL 1.0, so crossing the gate the headline steps
+                       UP 1.092x (GATE_STEP). (The old "kernel 0.52x vs flood 2.6x,
                        2-3x off" figures predate the 2026-10 fixes and are retired.)
 
     Returns {level, label, message} for a GUI banner. Purely advisory -- it
@@ -1770,7 +1766,7 @@ def _gcr_thinwall_calibrated(spec, orbit: bool = False) -> bool:
     material = _gcr_fold_material(spec)
     lo, hi = _gcr_kernel_grid(material)
     return (_gcr_thinwall_applies(spec, orbit)
-            and lo <= spec.areal_density_gcm2() <= hi        # no end-anchor clamp
+            and _in_grid(spec.areal_density_gcm2(), lo, hi)  # no end-anchor clamp
             and _calibration_areal_fraction(spec, material) >= GCR_MATERIAL_MIN_FRACTION)
 
 
@@ -1795,7 +1791,7 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
     on dome al19/al54, 2026-12-03). It is untested on the kernel itself and the GUI
     shows it as indicative. Stamped horizon_deg in the provenance.
 
-    orbit=True (free-flying module, CANDIDATE): folds the vacuum (no floor-lift)
+    orbit=True (free-flying module): folds the vacuum (no floor-lift)
     kernel and scales by 2(1 - moon_block). Exact for the kernel's geometry -- a
     spherical shell around concentric organ shells, no ground -- since the 4pi
     sky is two mirror-image 2pi skies. Not combinable with a horizon."""
@@ -1825,7 +1821,7 @@ def assess_gcr_thinwall(spec, mission_days: float = 365.0,
         contributions=contributions,
         neutron_fraction=None,
         regime="thinwall",
-        phi_rel_err=phi_rel_err_kernel(spec, phi_MV),
+        phi_rel_err=phi_rel_err_kernel(spec, phi_MV, orbit=orbit),
         phi_err_method="kernel refold",
         provenance=provenance(f["model"], engine="kernel",
                               kernel=f["kernel_path"].name,
@@ -2091,12 +2087,12 @@ def _spe_depth_interp(K: dict, wall: float, fold_fn):
         raise ValueError(f"wall {wall:g} outside SPE kernel grid {ws[0]:g}-{ws[-1]:g} g/cm2")
     if wall in ws:
         p = pts[ws.index(wall)]
-        return fold_fn({"R": p["R"], "Rsem": p["Rsem"]})
+        return fold_fn(p)
     i = next(k for k in range(1, len(ws)) if ws[k] > wall) - 1
     lo_z = ws[i] == 0.0
     idx = [k for k in range(max(0, i - 1), min(len(ws), i + 3))
            if lo_z or ws[k] > 0.0]
-    F = {k: fold_fn({"R": pts[k]["R"], "Rsem": pts[k]["Rsem"]}) for k in idx}
+    F = {k: fold_fn(pts[k]) for k in idx}
     t = (wall - ws[i]) / (ws[i + 1] - ws[i])
     xs = [ws[k] if lo_z else math.log(ws[k]) for k in idx]
     x = wall if lo_z else math.log(wall)
@@ -2125,11 +2121,37 @@ def _spe_depth_interp(K: dict, wall: float, fold_fn):
     return walk(F)
 
 
-def _spe_fold_loglog(R: list, S: list, weights: tuple) -> tuple:
+def _spe_filled_links(nodes: tuple, filled) -> tuple:
+    """((j, a, b, t), ...) for every node j of a wall that was not transported there
+    but interpolated log-log in energy between its measured neighbours a < j < b
+    ('filled_mev' in the kernel file); t is j's log-energy position between them. An
+    end node with a measured neighbour on one side only is tied to that one."""
+    held = set(filled or ())
+    if not held:
+        return ()
+    meas = [j for j, e in enumerate(nodes) if e not in held]
+    if not meas:
+        raise ValueError("SPE kernel wall has no measured energy node")
+    out = []
+    for j, e in enumerate(nodes):
+        if e not in held:
+            continue
+        a = max((m for m in meas if m < j), default=None)
+        b = min((m for m in meas if m > j), default=None)
+        a, b = (b if a is None else a), (a if b is None else b)
+        t = 0.0 if a == b else math.log(e / nodes[a]) / math.log(nodes[b] / nodes[a])
+        out.append((j, a, b, t))
+    return tuple(out)
+
+
+def _spe_fold_loglog(R: list, S: list, weights: tuple, links: tuple = ()) -> tuple:
     """(dose, sem) of one organ/quantity: R interpolated log-log between nodes
     (linear where an end is 0). The SEM is the linear propagation of the per-node
     MC errors S through the same interpolation (d dose / d R_j per node; nodes are
-    independent runs, so they add in quadrature)."""
+    independent runs, so they add in quadrature). A node filled in by interpolation
+    (`links`, _spe_filled_links) carries no run of its own: its sensitivity is moved
+    onto the two measured nodes it was built from, so one run is not counted as
+    several independent ones. The dose does not depend on `links`."""
     tot = 0.0
     c = [0.0] * len(R)
     for j, pts in enumerate(weights):
@@ -2146,6 +2168,14 @@ def _spe_fold_loglog(R: list, S: list, weights: tuple) -> tuple:
                 tot += w * (x + t * (y - x))
                 c[j] += w * (1 - t)
                 c[j + 1] += w * t
+    for j, a, b, t in links:
+        cj, c[j] = c[j], 0.0
+        if R[j] > 0 and R[a] > 0 and R[b] > 0:       # log-log fill
+            c[a] += cj * (1 - t) * R[j] / R[a]
+            c[b] += cj * t * R[j] / R[b]
+        else:
+            c[a] += cj * (1 - t)
+            c[b] += cj * t
     return tot, math.sqrt(sum((cj * sj) ** 2 for cj, sj in zip(c, S)))
 
 
@@ -2173,7 +2203,7 @@ def _spe_kernel_material(spec) -> str:
         if _spe_family_fraction(spec, family) < SPE_AL_EQUIVALENT_MIN_FRACTION:
             continue
         lo, hi = spe_kernel_depth_range(material)
-        if lo <= ad <= hi:
+        if _in_grid(ad, lo, hi):
             return material
     return "aluminium"
 
@@ -2280,8 +2310,9 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
 
     def make_fold(wts):
         def fold_point(point):
+            links = _spe_filled_links(nodes, point.get("filled_mev"))
             return {shell: {q: tuple(sky * x for x in _spe_fold_loglog(
-                                point["R"][shell][q], point["Rsem"][shell][q], wts))
+                                point["R"][shell][q], point["Rsem"][shell][q], wts, links))
                             for q in ("D", "I", "N")}
                     for shell, _wT in K["meta"]["organs"]}
         return fold_point
@@ -2297,7 +2328,7 @@ def fold_spe(scenario: SPEScenario, spec) -> dict:
             "spectrum": model,
             "spectrum_label": ms.spe_spectrum_label(scenario.event, model, r0, e0),
             "anchor_cm2": ms.spe_integral_fluence(scenario.event, model),
-            "areal_gcm2": ad, "depth_gcm2": depth, "in_grid": lo <= ad <= hi,
+            "areal_gcm2": ad, "depth_gcm2": depth, "in_grid": _in_grid(ad, lo, hi),
             "kernel_material": material, "kernel_max_gcm2": hi,
             "kernel_path": _spe_depth_kernel_path(material),
             "spectrum_uncert_shells": delta, "below_fit_shells": below}
@@ -2338,7 +2369,7 @@ def _spe_kernel_calibrated(spec) -> bool:
     would have to extrapolate in depth. Material is flagged separately
     (_spe_material_indicative), it does not withhold the verdict."""
     lo, hi = spe_kernel_depth_range(_spe_kernel_material(spec))
-    return lo <= spec.areal_density_gcm2() <= hi
+    return _in_grid(spec.areal_density_gcm2(), lo, hi)
 
 
 def _spe_material_indicative(spec) -> bool:
@@ -2416,6 +2447,10 @@ SKIN_MAX_FACTOR = {
 # (material, wall) rows still from the node fold (may read high). Empty since the
 # Al bin probe; kept so a future node-fold-only row is flagged, not silent.
 SKIN_MAX_NODE_FOLD = frozenset()
+# Walls with no basal-layer transport of their own, given another material's factor.
+# Water takes the polyethylene one (nearest hydrogen-rich wall measured): provisional,
+# reported as "borrowed" so the note never calls it measured.
+SKIN_MAX_BORROWED = {"water": "polyethylene"}
 SKIN_MAX_SPECTRUM = "k2021"   # the spectrum the factors were transported with
 
 
@@ -2423,13 +2458,18 @@ def skin_max_factor(depth_gcm2, event, material="aluminium", spectrum="k2021"):
     """Most-exposed / body-averaged skin dose ratio at this wall, or None where it
     was not measured (other materials, legacy King spectrum, unknown event/depth).
 
-    Returns {"factor", "rel_err", "held", "node_fold"}: piecewise-linear in wall
+    Returns {"factor", "rel_err", "held", "node_fold"} (plus "borrowed", the donor
+    material, for a SKIN_MAX_BORROWED wall): piecewise-linear in wall
     depth between the measured points, held flat outside them. held is "above"
     beyond the deepest point (the factor still falls with depth there, so the held
     value reads HIGH), "single" for the suit's one point, else None. node_fold is
     True when a row with weight in the result is in SKIN_MAX_NODE_FOLD."""
     if depth_gcm2 is None or spectrum != SKIN_MAX_SPECTRUM:
         return None
+    donor = SKIN_MAX_BORROWED.get(material)
+    if donor is not None and material not in SKIN_MAX_FACTOR:
+        got = skin_max_factor(depth_gcm2, event, donor, spectrum)
+        return None if got is None else {**got, "borrowed": donor}
     pts = SKIN_MAX_FACTOR.get(material, {}).get(event)
     if not pts:
         return None
@@ -2528,6 +2568,7 @@ class SPEAssessment:
     skin_max_factor_rel_err: Optional[float] = None
     skin_max_held: Optional[str] = None       # see skin_max_factor()
     skin_max_node_fold: bool = False          # factor from the node fold (may read high)
+    skin_max_borrowed: Optional[str] = None   # donor material (SKIN_MAX_BORROWED)
 
     @property
     def total_rel_err(self) -> Optional[float]:
@@ -2779,7 +2820,10 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
     dn, _ = shells["deep"]["N"]
     organs = _load_spe_depth_kernel(fold["kernel_material"])["meta"]["organs"]
     e_n = sum(w * shells[sh]["N"][0] for sh, w in organs)
-    e_sem = math.sqrt(sum((w * shells[sh]["N"][1]) ** 2 for sh, w in organs))
+    # The shells are scored in the same histories, so their errors are positively
+    # correlated and quadrature would understate the sum: add them linearly (the
+    # full-correlation bound).
+    e_sem = sum(w * shells[sh]["N"][1] for sh, w in organs)
 
     # headline: skin (NASA-Q dose equivalent, mSv) or BFO (RBE x absorbed, mGy-Eq);
     # both are always populated so the caller can show skin and BFO side by side.
@@ -2847,6 +2891,7 @@ def assess_spe(result: RunResult, scenario: SPEScenario,
         skin_max_factor_rel_err=smx["rel_err"] if smx else None,
         skin_max_held=smx["held"] if smx else None,
         skin_max_node_fold=bool(smx and smx.get("node_fold")),
+        skin_max_borrowed=(smx or {}).get("borrowed"),
     )
 
 

@@ -369,7 +369,7 @@
       "cal": 0.9493345471984778,
       "date": "2026-11-27T11:30Z"
     },
-    "status": "CANDIDATE (paper/spe_depth_kernel.py); not wired into fold_spe",
+    "status": "SHIPPED (paper/spe_depth_kernel.py); used by dosimetry.fold_spe",
     "topups": [
       {
         "batch": "runs/spe_depth_topup",

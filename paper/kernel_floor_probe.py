@@ -1295,6 +1295,9 @@ def main(argv=None) -> int:
     pb.add_argument("--rel-max", type=float, default=REL_MAX)
     pb.add_argument("--dest", type=Path, default=None,
                     help="default: the material's candidate path")
+    pb.add_argument("--baseline", type=Path, default=None,
+                    help="no-floor kernel to lift, instead of the one recorded at emit "
+                         "(e.g. a vacuum kernel re-merged with more seeds)")
     pk = sub.add_parser("check")
     pk.add_argument("--cand", type=Path, default=None)
     pk.add_argument("--material", default="aluminium", choices=sorted(PROFILES),
@@ -1318,7 +1321,8 @@ def main(argv=None) -> int:
     elif a.cmd == "estimate":
         estimate(a.out, a.nproc)
     elif a.cmd == "build":
-        build(a.out, a.spot, not a.no_heavies, a.rel_max, a.dest)
+        build(a.out, a.spot, not a.no_heavies, a.rel_max, a.dest,
+              baseline=a.baseline)
     elif a.cmd == "check":
         check(a.cand or PROFILES[a.material]["candidate"])
     elif a.cmd == "topup":

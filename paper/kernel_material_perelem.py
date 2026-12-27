@@ -132,8 +132,13 @@ ANCHORS_ADDED = {
 
 
 def anchors_for(material: str, seeds50: int | None = None,
-                walls: tuple | None = None) -> tuple:
-    """The material's anchors (plus any added ones), optionally only `walls`."""
+                walls: tuple | None = None, all_seeds: int | None = None) -> tuple:
+    """The material's anchors (plus any added ones), optionally only `walls`.
+
+    `all_seeds` (needs `walls`) sets the base AND tail seed count of those anchors.
+    Seeds are numbered 1..N, so extending a finished batch keeps its runs."""
+    if all_seeds is not None and walls is None:
+        raise SystemExit("--seeds needs --walls (which anchors to extend)")
     pool = ANCHORS[material] + ANCHORS_ADDED.get(material, ())
     if walls is None:
         pool = ANCHORS[material]
@@ -148,6 +153,9 @@ def anchors_for(material: str, seeds50: int | None = None,
     for a in pool:
         if seeds50 is not None and a.wall_gcm2 == 50.0:
             a = dataclasses.replace(a, seeds_base=int(seeds50))
+        if all_seeds is not None:
+            a = dataclasses.replace(a, seeds_base=int(all_seeds),
+                                    seeds_tail=int(all_seeds))
         out.append(a)
     return tuple(out)
 
@@ -175,12 +183,13 @@ def _nodes(composition: str) -> int:
 # --------------------------------------------------------------------------
 # PLAN
 # --------------------------------------------------------------------------
-def plan(material: str, seeds50: int | None = None, walls: tuple | None = None) -> dict:
+def plan(material: str, seeds50: int | None = None, walls: tuple | None = None,
+         all_seeds: int | None = None) -> dict:
     """Run counts and history-weighted cost. One cost unit = one production run
     (4 histories/beam). The reference is the shipped Al 50 anchor batch at 45 cm
     (36 x 62 base + 8 x 20 tail runs at 17 histories)."""
     rows, runs, cost = [], 0, 0.0
-    for a in anchors_for(material, seeds50, walls):
+    for a in anchors_for(material, seeds50, walls, all_seeds):
         for part, comp, seeds in _parts(a):
             n = _nodes(comp) * seeds
             c = n * a.histories / config.HISTORIES
@@ -195,8 +204,9 @@ def plan(material: str, seeds50: int | None = None, walls: tuple | None = None) 
 
 
 def print_plan(material: str, seeds50: int | None = None,
-               walls: tuple | None = None) -> dict:
-    p = plan(material, seeds50, walls)
+               walls: tuple | None = None,
+               all_seeds: int | None = None) -> dict:
+    p = plan(material, seeds50, walls, all_seeds)
     print(f"== {material} (rho {config.MATERIALS[material]['density']:g} g/cm3)")
     print("   wall  part  seeds  runs  spot_cm  hist  R_out/spot  cost(prod-run units)")
     for r in p["rows"]:
@@ -214,8 +224,9 @@ def print_plan(material: str, seeds50: int | None = None,
 # EMIT
 # --------------------------------------------------------------------------
 def emit(material: str, out: Path, seeds50: int | None = None, threads: int = 1,
-         walls: tuple | None = None) -> int:
-    anchors = anchors_for(material, seeds50, walls)
+         walls: tuple | None = None,
+         all_seeds: int | None = None) -> int:
+    anchors = anchors_for(material, seeds50, walls, all_seeds)
     for a in anchors:
         if fill(material, a) > MAX_FILL:
             raise SystemExit(f"{material} {a.wall_gcm2:g} g/cm2: R_out "
@@ -416,8 +427,8 @@ def splice(base: dict, new: dict, anchors: tuple) -> dict:
 
 def merge(material: str, out: Path, seeds50: int | None = None,
           dest: Path | None = None, walls: tuple | None = None,
-          into: Path | None = None) -> dict:
-    anchors = anchors_for(material, seeds50, walls)
+          into: Path | None = None, all_seeds: int | None = None) -> dict:
+    anchors = anchors_for(material, seeds50, walls, all_seeds)
     built = {a.wall_gcm2: build_point(out, material, a) for a in anchors}
     K = assemble(json.loads(AL_KERNEL.read_text()), material, built, anchors)
     if into is not None:
@@ -574,11 +585,15 @@ def main(argv=None) -> int:
     pp = sub.add_parser("plan")
     pp.add_argument("--material", choices=mats)
     pp.add_argument("--seeds50", type=int)
+    pp.add_argument("--seeds", type=int,
+                    help="base and tail seeds for the --walls anchors")
     pp.add_argument("--walls", type=float, nargs="+")
     pe = sub.add_parser("emit")
     pe.add_argument("--material", choices=mats, required=True)
     pe.add_argument("--out", type=Path, required=True)
     pe.add_argument("--seeds50", type=int)
+    pe.add_argument("--seeds", type=int,
+                    help="base and tail seeds for the --walls anchors")
     pe.add_argument("--threads", type=int, default=1)
     pe.add_argument("--walls", type=float, nargs="+",
                     help="only these anchors (e.g. an added one)")
@@ -586,6 +601,8 @@ def main(argv=None) -> int:
     pm.add_argument("--material", choices=mats, required=True)
     pm.add_argument("--out", type=Path, required=True)
     pm.add_argument("--seeds50", type=int)
+    pm.add_argument("--seeds", type=int,
+                    help="base and tail seeds for the --walls anchors")
     pm.add_argument("--dest", type=Path)
     pm.add_argument("--walls", type=float, nargs="+")
     pm.add_argument("--into", type=Path,
@@ -596,15 +613,15 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "plan":
         for m in ([a.material] if a.material else mats):
-            print_plan(m, a.seeds50, tuple(a.walls) if a.walls else None)
+            print_plan(m, a.seeds50, tuple(a.walls) if a.walls else None, a.seeds)
         return 0
     if a.cmd == "emit":
         emit(a.material, a.out, a.seeds50, a.threads,
-             tuple(a.walls) if a.walls else None)
+             tuple(a.walls) if a.walls else None, a.seeds)
         return 0
     if a.cmd == "merge":
         merge(a.material, a.out, a.seeds50, a.dest,
-              tuple(a.walls) if a.walls else None, a.into)
+              tuple(a.walls) if a.walls else None, a.into, a.seeds)
         return 0
     return validate(a.material, a.kernel)
 

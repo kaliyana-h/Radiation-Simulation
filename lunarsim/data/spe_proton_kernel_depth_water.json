@@ -433,7 +433,7 @@
       "cal": 1.0,
       "date": "2026-12-23T08:48Z"
     },
-    "status": "CANDIDATE (paper/spe_depth_kernel.py); not wired into fold_spe",
+    "status": "SHIPPED (paper/spe_depth_kernel.py); used by dosimetry.fold_spe",
     "topups": [
       {
         "batch": "runs/spe_water_thresh",

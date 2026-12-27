@@ -220,8 +220,11 @@ def spe_skin_note(a):
         return ("most-exposed = body-averaged skin (orbit, isotropic sky); lower bound: "
                 + "; ".join(reasons)), True
     if f is not None:
+        donor = getattr(a, "skin_max_borrowed", None)
         t = (f"most-exposed = body-averaged skin × {f:.2f} (upward-facing basal layer, "
-             "measured by transport)")
+             + (f"measured for a {donor} wall and applied provisionally to "
+                f"{getattr(a, 'kernel_material', '') or 'this material'})" if donor
+                else "measured by transport)"))
         if held == "above":
             t += "; factor held at its 20 g/cm² value (still falling with depth, reads high)"
         elif held == "single":

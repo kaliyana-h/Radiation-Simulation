@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Figure: skin effective dose in a buried habitat vs regolith overburden.
+"""Figure: skin dose equivalent in a buried habitat vs regolith overburden.
 
 Plots the values of Table 2 in the paper (buried-habitat flood series,
 paper/buried_depth_series.py, mare regolith, phi = 400 MV, CAL = 1.0). The
@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# overburden g/cm2, approx depth m, skin E mSv/yr, seeds, seed spread (fraction or None)
+# overburden g/cm2, approx depth m, skin H mSv/yr, seeds, seed spread (fraction or None)
 DATA = [
     (25.0,  0.14, 169.0, 2, None),
     (55.6,  0.30, 152.3, 3, 0.02),
@@ -86,14 +86,17 @@ def main():
     ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ax.set_xlim(0, 520)
     ax.set_xlabel("Regolith overburden (g cm⁻²)")
-    ax.set_ylabel("Skin effective dose (mSv yr⁻¹)")
+    ax.set_ylabel("Skin dose equivalent (mSv yr⁻¹)")
     ax.grid(True, which="major", color=GRID, lw=0.8)
     ax.set_axisbelow(True)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
 
     # approximate depth axis (layered densities -> non-linear)
-    xm = np.concatenate(([0.0], x)); mm = np.concatenate(([0.0], m))
+    # run on to the axis limit at the bottom layer's density (1.78 g/cm3): np.interp
+    # clamps outside its points, which pinned the end of the top axis at 2.72 m
+    xm = np.concatenate(([0.0], x, [520.0]))
+    mm = np.concatenate(([0.0], m, [m[-1] + (520.0 - x[-1]) / 1.78 / 100.0]))
     sec = ax.secondary_xaxis("top", functions=(lambda v: np.interp(v, xm, mm),
                                                lambda v: np.interp(v, mm, xm)))
     sec.set_xticks([0.5, 1.0, 1.5, 2.0, 2.5])
@@ -102,7 +105,7 @@ def main():
     # marker key, kept small (one series; this explains filled vs open)
     from matplotlib.lines import Line2D
     h = [Line2D([], [], marker="o", ls="none", ms=7, color=SERIES, mec=SERIES, mew=2,
-                label="3 seeds (seed spread 2–4 %, within marker)"),
+                label="3 seeds (seed spread 1–4 %, within marker)"),
          Line2D([], [], marker="o", ls="none", ms=7, mfc="white", mec=SERIES, mew=2,
                 label="2 seeds")]
     ax.legend(handles=h, loc="lower left", frameon=False, fontsize=8.5)
