@@ -276,12 +276,22 @@ def build_figure(run_dir, spec=None, max_tracks: int = 4000,
             xaxis=dict(title="x [cm]", range=[-rng, rng], **axis),
             yaxis=dict(title="y [cm]", range=[-rng, rng], **axis),
             zaxis=dict(title="z [cm]", range=[floor, ztop + margin], **axis),
-            aspectmode="data",
+            # true proportions of the view box. NOT aspectmode="data": that sizes
+            # the box from the tracks, which run metres outside it, and squashed
+            # the EVA suit to a drum
+            aspectmode="manual",
+            aspectratio=_aspect_ratio(2 * rng, 2 * rng, ztop + margin - floor),
             camera=dict(eye=dict(x=1.7, y=1.7, z=1.1)),  # pulled back so it fits
             bgcolor="#0d0d0f"),
         paper_bgcolor="#0d0d0f", font_color="#dddddd",
         legend=dict(itemsizing="constant"))
     return fig
+
+
+def _aspect_ratio(dx: float, dy: float, dz: float) -> dict:
+    """Plotly aspectratio giving 1 cm the same length on all three axes."""
+    g = (dx * dy * dz) ** (1.0 / 3.0)
+    return dict(x=dx / g, y=dy / g, z=dz / g)
 
 
 # Regolith layer boundaries in lunar_environment.txt (z of each top face, cm);
@@ -470,6 +480,32 @@ def _cascade_beam(spec) -> tuple[float, float]:
     return radius, spot
 
 
+# A slender upright design (the EVA suit) covers only ~8% of a disc centred on the
+# ground below it, so ~6 of 80 rays would touch it. For those, most rays start in
+# the design's own shadow circle (gcr_block's position bias, as in the dose runs)
+# and a few more are fired. Directions and spectrum are unchanged; the weights are not
+# drawn, so the picture over-represents hits -- it is an illustration, not a dose.
+_CASCADE_SLENDER = 2.0           # height / outer diameter above which this applies
+_CASCADE_AIM_FRACTION = 0.9
+CASCADE_HISTORIES, CASCADE_HISTORIES_SLENDER = 100, 120
+
+
+def _cascade_aim(spec):
+    """gcr_block bias (target z, radius, fraction) for a slender design, else None."""
+    if spec.shape != "cylinder":
+        return None
+    height = spec.effective_height_cm + spec.total_wall_cm
+    if height <= _CASCADE_SLENDER * 2.0 * spec.outer_radius_cm:
+        return None
+    return (height / 2.0, math.hypot(height / 2.0, spec.outer_radius_cm),
+            _CASCADE_AIM_FRACTION)
+
+
+def cascade_histories(spec) -> int:
+    """Default number of sky primaries for a cascade picture of `spec`."""
+    return CASCADE_HISTORIES if _cascade_aim(spec) is None else CASCADE_HISTORIES_SLENDER
+
+
 def _make_source_module():
     """Import make_source.py (sits at TOPAS_ROOT) for its GCR spectrum."""
     from .bridge import MAKE_SOURCE
@@ -596,6 +632,7 @@ def build_cascade_run(spec, run_dir, n_histories: int = 120,
                            particle="proton", beam_radius=beam_radius,
                            beam_spot=beam_spot, ring_weights="solidangle",
                            horizon_deg=float(horizon_deg or 0.0),
+                           bias=_cascade_aim(spec),
                            **({"sky": "full", "moon_block": float(moon_block or 0.0)}
                               if orbit else {}))
     world_hl = _world_half_cm(spec, beam_radius, beam_spot)
@@ -698,7 +735,7 @@ def run_cascade(spec, run_dir=None, n_histories: int = 120, phi_mv: float = 400.
     html = write_html(run_dir, spec=spec, colour_by=colour_by, show=show,
                       orbit=orbit,
                       title=f"{spec.name}: GCR radiation cascade "
-                            f"({spec.areal_density_gcm2():.0f} g/cm2 shielding)")
+                            f"({spec.areal_density_gcm2():.3g} g/cm2 shielding)")
     if open_html:
         import webbrowser
         webbrowser.open(html.as_uri())
@@ -752,7 +789,7 @@ if __name__ == "__main__":
             html = write_html(run_dir, spec=spec, colour_by=args.colour_by,
                               show=args.show,
                               title=f"{spec.name}: GCR radiation cascade "
-                                    f"({spec.areal_density_gcm2():.0f} g/cm2 shielding)")
+                                    f"({spec.areal_density_gcm2():.3g} g/cm2 shielding)")
         else:
             print(f"Running cascade for '{spec.name}' "
                   f"(r={spec.inner_radius_cm:.0f} cm, {args.histories} primaries)...")

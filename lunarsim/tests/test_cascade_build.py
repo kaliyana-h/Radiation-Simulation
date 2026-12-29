@@ -181,6 +181,46 @@ class CascadeSkySource(unittest.TestCase):
         self.assertAlmostEqual(fig.layout.scene.zaxis.range[1],
                                1.15 * spec.outer_radius_cm, places=6)
 
+    def test_figure_true_proportions(self):
+        # 2026-12-29: aspectmode="data" sized the box from the tracks, which run
+        # metres outside it, and drew the EVA suit as a squat drum
+        from lunarsim import gui
+        from lunarsim.spec import eva_suit_spec
+        for spec in (eva_suit_spec(), _dome_spec()):
+            fig = trajviz.build_figure(Path(tempfile.mkdtemp()), spec=spec)
+            sc = gui._style_cascade(fig).layout.scene
+            self.assertEqual(sc.aspectmode, "manual")
+            cm = [(ax.range[1] - ax.range[0]) / r for ax, r in
+                  ((sc.xaxis, sc.aspectratio.x), (sc.yaxis, sc.aspectratio.y),
+                   (sc.zaxis, sc.aspectratio.z))]
+            self.assertAlmostEqual(cm[0], cm[1], places=6)
+            self.assertAlmostEqual(cm[0], cm[2], places=6)
+
+    def test_slender_suit_rays_are_aimed(self):
+        from lunarsim.spec import eva_suit_spec
+        spec = eva_suit_spec()
+        n = trajviz.cascade_histories(spec)
+        text = self._text(spec, n_histories=n)
+        self.assertEqual(text.count('"WeightedDiscBeam"'), 40)
+        z = float(re.search(r"BiasTargetZ\s*=\s*([\d.]+)", text).group(1))
+        rb = float(re.search(r"BiasRadius\s*=\s*([\d.]+)", text).group(1))
+        top = spec.effective_height_cm + spec.total_wall_cm
+        self.assertAlmostEqual(z, top / 2, places=2)
+        # the aimed circle covers the whole suit from every direction, not more
+        self.assertAlmostEqual(rb, (z ** 2 + spec.outer_radius_cm ** 2) ** 0.5, places=2)
+
+    def test_habitats_keep_the_even_sky(self):
+        for shape in ("dome", "cylinder", "quonset", "buried"):
+            spec = replace(_dome_spec(), shape=shape)
+            self.assertIsNone(trajviz._cascade_aim(spec), shape)
+            self.assertEqual(trajviz.cascade_histories(spec), 100)
+            self.assertNotIn("WeightedDiscBeam", self._text(spec))
+
+    def test_suit_note_says_rays_are_aimed(self):
+        from lunarsim import gui
+        self.assertIn("aimed", gui._cascade_note("surface", "eva"))
+        self.assertNotIn("aimed", gui._cascade_note("surface", "dome"))
+
     def test_figure_draws_every_shape(self):
         for shape in ("cylinder", "quonset", "buried"):
             spec = replace(_dome_spec(), shape=shape)

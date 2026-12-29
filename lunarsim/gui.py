@@ -49,7 +49,7 @@ from .headline_context import (headline_flags, is_q_fallback, COMBINED_ENVELOPE_
                                DEFAULT_CROSSOVER_GCM2, ORBIT_CROSSOVER_GCM2,
                                spe_skin_note, SKIN_MAX_LABEL, SKIN_MAX_TOOLTIP)
 from .jobs import default_runner, JobStatus, ConvergedComposition
-from .trajviz import run_cascade, build_figure
+from .trajviz import run_cascade, build_figure, cascade_histories
 
 # ----------------------------------------------------------------------
 # Theme  (dark, red-orange accent, light-blue metric values)
@@ -347,6 +347,12 @@ CASCADE_NOTE_SURFACE = (
     "with their secondary shower. Illustration only: the disc is sized "
     "to the habitat and heavy ions are left out. First run takes a few "
     "seconds.")
+CASCADE_NOTE_SUIT = (
+    "Headless Monte-Carlo: ~120 GCR protons with the directions and spectrum of "
+    "the dose runs' sky. The suit is a small target, so most rays are aimed "
+    "around it to show the interactions; an even sky would hit it far less often. "
+    "Illustration only: do not read a hit rate from it, and heavy ions are "
+    "left out. First run takes a few seconds.")
 CASCADE_NOTE_ORBIT = (
     "Headless Monte-Carlo: ~100 GCR protons from the same full-sphere sky the "
     "orbit dose runs use (parallel rays from every direction except the Moon's "
@@ -1670,8 +1676,11 @@ def _geo_controls_vis(shape):
     return {"display": "block"}, {"display": "none"}
 
 
-@app.callback(Output("cascade-note", "children"), Input("orbit-select", "value"))
-def _cascade_note(orbit):
+@app.callback(Output("cascade-note", "children"), Input("orbit-select", "value"),
+              Input("shape", "value"))
+def _cascade_note(orbit, shape=None):
+    if shape == "eva":
+        return CASCADE_NOTE_SUIT
     return CASCADE_NOTE_SURFACE if _orbit_block(orbit) is None else CASCADE_NOTE_ORBIT
 
 
@@ -1880,7 +1889,8 @@ def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, buri
         return no_update, no_update, html.Span(problem, style={"color": ACCENT})
     try:
         f = _orbit_block(orbit)
-        html_path = run_cascade(spec, n_histories=100, colour_by=colour_by,
+        html_path = run_cascade(spec, n_histories=cascade_histories(spec),
+                                colour_by=colour_by,
                                 horizon_deg=0.0 if f is not None else _horizon_deg(horizon),
                                 orbit=f is not None, moon_block=f or 0.0,
                                 phi_mv=float(phi or 400))
@@ -1892,7 +1902,7 @@ def _cascade(n, colour_by, shape, inner_r, mats, ids, thks, active, length, buri
                        title=CASCADE_TITLE, orbit=f is not None)
     n_tracks = len(fig.data) and sum(
         1 for tr in fig.data if getattr(tr, "mode", "") == "lines")
-    status = (f"cascade for '{spec.name}' ({spec.areal_density_gcm2():.0f} g/cm² "
+    status = (f"cascade for '{spec.name}' ({spec.areal_density_gcm2():.3g} g/cm² "
               f"shielding) — drag to orbit, scroll to zoom")
     return _style_cascade(fig), run_dir, status
 
@@ -1913,8 +1923,8 @@ CASCADE_TITLE = "Habitat radiation cascade"
 
 
 def _style_cascade(fig):
-    """Match the cascade figure to the app theme and frame, and pull the camera
-    back so the whole hemisphere fits (default 3-D camera clips the bounding box)."""
+    """Match the cascade figure to the app theme and frame, keeping
+    the true proportions and camera that trajviz.build_figure set."""
     # The legend gets its own RIGHT-HAND COLUMN, never the top margin. A
     # horizontal legend up top wraps to as many rows as there are entries and
     # grows UPWARD through the title -- and the entry count is data-dependent
@@ -1927,8 +1937,7 @@ def _style_cascade(fig):
         margin=dict(l=0, r=190, t=44, b=0),
         title=dict(x=0, xanchor="left", y=1, yanchor="top",
                    font=dict(size=14), pad=dict(t=12, l=6)),
-        scene=dict(bgcolor=BG, aspectmode="data",
-                   camera=dict(eye=dict(x=1.7, y=1.7, z=1.1))),
+        scene=dict(bgcolor=BG),
         legend=dict(orientation="v", x=1.0, xanchor="left", y=1, yanchor="top",
                     font=dict(size=11), bgcolor="rgba(0,0,0,0)",
                     itemsizing="constant"))
