@@ -514,19 +514,33 @@ def _tracking_radii(spec) -> list[float]:
     ceiling alone would land INSIDE that regolith and TOPAS aborts on the overlap.
     Sizing off the enclosing radius (the same invariant the outer dose gauge already
     respects) keeps every outer shell in vacuum for all shapes. For a dome the
-    enclosing radius IS outer_radius_cm, so dome behaviour is unchanged."""
+    enclosing radius IS outer_radius_cm, so dome behaviour is unchanged.
+
+    The INNER shells are fractions of the smallest interior half-extent (radius, or
+    the height / half-length when that is shorter) and must stay inside the 5 cm air
+    gauge and the 2 cm roof / end linings; one that does not fit is dropped (the
+    20 cm shell of the 25 cm EVA suit). An outer shell that would cut the outer
+    fluence gauge moves just beyond it."""
     from . import geometry
-    inner = spec.inner_radius_cm
+    clear = 1.0                                     # shell half-thickness + margin
+    half = {"dome": math.inf, "quonset": spec.effective_height_cm / 2.0}.get(
+        spec.shape, spec.effective_height_cm)
+    inner = min(spec.inner_radius_cm, half)
+    r_max = min(spec.inner_radius_cm - 5.0, half - 2.0) - clear
     enclose = geometry._enclosing_radius_cm(spec)   # full solid extent, not thin wall
     pz, pr = spec.crew_height_cm, spec.phantom_radius_cm + 15.0
     radii: list[float] = []
     for frac in (0.30, 0.55, 0.80):
         r = frac * inner
-        if abs(r - pz) > pr:                 # clear of the phantom
+        if abs(r - pz) > pr and r <= r_max:  # clear of the phantom and linings
             radii.append(r)
     sky = _cascade_sky_radius(spec)
+    gauge = geometry._outer_gauge_radius(spec)      # 2 cm thick
     for frac in (0.07, 0.45, 0.85):          # outer: just past the solid -> near sky
-        radii.append(enclose + frac * (sky - enclose))
+        r = enclose + frac * (sky - enclose)
+        if gauge - clear < r < gauge + 2.0 + clear:
+            r = gauge + 2.0 + clear
+        radii.append(r)
     return radii
 
 

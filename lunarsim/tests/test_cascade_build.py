@@ -3,6 +3,7 @@
 Regression: the cascade builder missed the per-run Ge/RegolithL*/Material
 assignment added with the regolith-site knob, so TOPAS stopped with
 "Unable to find Parameter name: Ge/RegolithL1/Material". Text-only check, no TOPAS."""
+import math
 import re
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from lunarsim import trajviz
-from lunarsim.spec import REGOLITH_SITES, regolith_layer_materials
+from lunarsim.spec import (HabitatSpec, REGOLITH_SITES, WallLayer, eva_suit_spec,
+                           regolith_layer_materials)
 from lunarsim.tests.test_pipeline import _dome_spec
 
 
@@ -45,6 +47,67 @@ class CascadeRunFile(unittest.TestCase):
                 self.assertEqual(text.count(line), 1, (site, line))
                 self.assertLess(text.index(line), inc)
 
+
+
+class CascadeShellsClearSolids(unittest.TestCase):
+    """No vacuum tracking shell may touch another component: TOPAS aborts on any
+    overlap. Regression: the EVA suit's 20 cm shell cut its 20-22 cm air gauge."""
+
+    @staticmethod
+    def _extents(text):
+        """{component: (nearest, farthest) distance from the origin, cm} for every
+        sphere and cylinder in the run file."""
+        num = lambda name, key: float((re.search(
+            rf"d:Ge/{name}/{key}\s*=\s*([-\d.]+)", text) or [0, 0])[1])
+        out = {}
+        for name, kind in re.findall(r's:Ge/(\w+)/Type\s*=\s*"(TsSphere|TsCylinder)"', text):
+            r0, r1 = num(name, "RMin"), num(name, "RMax")
+            if kind == "TsSphere":
+                c = abs(num(name, "TransZ"))
+                out[name] = (max(c - r1, 0.0), c + r1) if c else (r0, r1)
+                continue
+            # axial centre: Z upright, Y for the quonset (rotated about X)
+            c = abs(num(name, "TransY" if num(name, "RotX") else "TransZ"))
+            hl = num(name, "HL")
+            out[name] = (math.hypot(r0, max(c - hl, 0.0)), math.hypot(r1, c + hl))
+        return out
+
+    def _check(self, spec, **kw):
+        run = trajviz.build_cascade_run(spec, tempfile.mkdtemp(), n_histories=5, **kw)
+        ext = self._extents(_no_comments(run.read_text()))
+        shells = {n for n in ext if re.fullmatch(r"T\d+", n)}
+        self.assertGreaterEqual(len(shells), 4)       # at least one inside
+        radii = trajviz._tracking_radii(spec)
+        self.assertEqual(radii, sorted(radii))
+        self.assertLess(max(radii), trajviz._cascade_beam(spec)[0])
+        self.assertIn("InnerShell", ext)
+        self.assertIn("Phantom", ext)
+        hits = [(t, n) for t in sorted(shells) for n in ext if n != t
+                and ext[t][0] < ext[n][1] and ext[n][0] < ext[t][1]
+                # a cylinder's floor lies below z = 0, its inner shells above
+                and not (n.startswith("Floor") and ext[t][1] < spec.inner_radius_cm)]
+        self.assertEqual(hits, [], (spec.shape, spec.inner_radius_cm, spec.height_cm, kw,
+                                    {k: ext[k] for h in hits for k in h}))
+
+    def test_eva_suit(self):
+        self._check(eva_suit_spec())
+
+    def test_gui_size_range(self):
+        for shape in ("dome", "cylinder", "quonset", "buried"):
+            for inner in (150.0, 200.0, 300.0, 435.0, 600.0, 800.0):
+                for height in ((None,) if shape == "dome" else (None, 200.0, 600.0, 1200.0)):
+                    for wall in (0.75, 20.0):
+                        with self.subTest(shape=shape, inner=inner, height=height, wall=wall):
+                            self._check(HabitatSpec(
+                                name="s", shape=shape, inner_radius_cm=inner, height_cm=height,
+                                walls=[WallLayer("aluminium", wall)]))
+
+    def test_orbit(self):
+        for shape in ("dome", "cylinder"):
+            for inner in (150.0, 220.0, 435.0):
+                with self.subTest(shape=shape, inner=inner):
+                    self._check(HabitatSpec(name="o", shape=shape, inner_radius_cm=inner,
+                                            walls=[WallLayer("aluminium", 2.0)]), orbit=True)
 
 
 class CascadeSkySource(unittest.TestCase):
